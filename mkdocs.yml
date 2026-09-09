@@ -36,6 +36,7 @@ nav:
           - Overview: api-reference.md
           - Pipelines: api/pipelines.md
           - Advanced Configuration: api/advanced-configuration.md
+          - Differentiable Motion: api/differentiable-motion.md
           - Patient: api/patient.md
 
 markdown_extensions:

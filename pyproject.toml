@@ -49,6 +49,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+motion = [
+    "torch>=2.0.0",
+]
 segmentation = [
     "totalsegmentator>=2.0.0",
     "alphashape>=1.3.1",

@@ -481,11 +481,15 @@ class SegmentationPipeline(BaseModel):
         )
 
         logger.info("Resampling planning CT to simulated CBCT grid")
+        # Resample patient.ct_image, not the local ct_image captured above: the
+        # standard simulation may have replaced patient.ct_image in place with a
+        # contrast-media-corrected version, and the exported CT must match the CT
+        # the CBCT was actually projected from.
         resampler = sitk.ResampleImageFilter()
         resampler.SetReferenceImage(simulated_cbct)
         resampler.SetInterpolator(sitk.sitkLinear)
         resampler.SetDefaultPixelValue(-1000)
-        resampled_ct = resampler.Execute(ct_image)
+        resampled_ct = resampler.Execute(patient.ct_image)
 
         if fov_mask is not None:
             resampled_ct = sitk.Mask(

@@ -20,14 +20,45 @@
 
 __version__ = "0.2.0"
 
-from .patient import Patient
-from .generate_4d_ct import FourDCTGenerator
-from .generate_projections import DRRGenerator
-from .cbct_reconstruction import SyntheticCBCTReconstruction
-from .phantom_generator import PhantomGenerator
-from .utils.config import MotionConfig, CBCTSystemConfig, GeometryConfig, PhysicsConfig, ReconstructionVolumeConfig, PatientConfig, PhantomConfig, Vendor
-from .simulation import BaseCBCTSimulator, PhantomCBCTSimulator, SimulationResult, StandardCBCTSimulator
-from .api import PhantomPipeline, ProjectionPipeline, SegmentationPipeline, RegressionPipeline
+from importlib import import_module
+
+# Keep tensor-only motion imports independent of the CUDA simulation stack.
+_EXPORT_MODULES = {
+    "Patient": ".patient",
+    "FourDCTGenerator": ".generate_4d_ct",
+    "DRRGenerator": ".generate_projections",
+    "SyntheticCBCTReconstruction": ".cbct_reconstruction",
+    "PhantomGenerator": ".phantom_generator",
+    "MotionConfig": ".utils.config",
+    "CBCTSystemConfig": ".utils.config",
+    "GeometryConfig": ".utils.config",
+    "PhysicsConfig": ".utils.config",
+    "ReconstructionVolumeConfig": ".utils.config",
+    "PatientConfig": ".utils.config",
+    "PhantomConfig": ".utils.config",
+    "Vendor": ".utils.config",
+    "BaseCBCTSimulator": ".simulation",
+    "PhantomCBCTSimulator": ".simulation",
+    "SimulationResult": ".simulation",
+    "StandardCBCTSimulator": ".simulation",
+    "PhantomPipeline": ".api",
+    "ProjectionPipeline": ".api",
+    "SegmentationPipeline": ".api",
+    "RegressionPipeline": ".api",
+}
+
+
+def __getattr__(name: str):
+    if name not in _EXPORT_MODULES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(_EXPORT_MODULES[name], __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "__version__",

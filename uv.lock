@@ -2311,6 +2311,9 @@ evaluation = [
     { name = "torch" },
     { name = "torchvision" },
 ]
+motion = [
+    { name = "torch" },
+]
 segmentation = [
     { name = "alphashape" },
     { name = "totalsegmentator" },
@@ -2349,6 +2352,7 @@ requires-dist = [
     { name = "simpleitk-simpleelastix", specifier = ">=2.5.0.dev49" },
     { name = "spekpy", specifier = ">=2.5.3" },
     { name = "torch", marker = "extra == 'evaluation'", specifier = ">=2.0.0" },
+    { name = "torch", marker = "extra == 'motion'", specifier = ">=2.0.0" },
     { name = "torchvision", marker = "extra == 'evaluation'", specifier = ">=0.15.0" },
     { name = "totalsegmentator", marker = "extra == 'all'", specifier = ">=2.0.0" },
     { name = "totalsegmentator", marker = "extra == 'segmentation'", specifier = ">=2.0.0" },
@@ -2356,7 +2360,7 @@ requires-dist = [
     { name = "xdrt", git = "https://github.com/LFetty/xdrt.git" },
     { name = "xraydb", specifier = ">=4.5.0" },
 ]
-provides-extras = ["segmentation", "evaluation", "all"]
+provides-extras = ["motion", "segmentation", "evaluation", "all"]
 
 [package.metadata.requires-dev]
 dev = [
