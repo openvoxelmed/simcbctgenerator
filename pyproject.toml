@@ -34,6 +34,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
+    "torch>=2.0.0",
     "cupy-cuda12x>=13.4.1",
     "dicomrttool>=2.2.1",
     "itk-rtk-cuda124>=2.7.0.post1",
@@ -49,6 +50,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cuda-projector = [
+    "ninja>=1.11",
+]
 motion = [
     "torch>=2.0.0",
 ]

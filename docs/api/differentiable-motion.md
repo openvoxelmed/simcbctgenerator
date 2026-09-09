@@ -97,15 +97,18 @@ optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
 for _ in range(100):
     optimizer.zero_grad()
     deformed_ct = model.warp(reference_ct, phases)  # (P,1,D,H,W)
-    predicted_projections = differentiable_projector(deformed_ct)
+    attenuation = (deformed_ct + 1000).clamp_min(0) / 53220
+    predicted_projections = projector(attenuation, world_from_camera, intrinsics)
     loss = (predicted_projections - measured_projections).square().mean()
     loss.backward()
     optimizer.step()
 ```
 
-`differentiable_projector` is a placeholder for a projector with a PyTorch
-backward operation. The current NumPy/CuPy projection pipeline does not provide
-that connection. Keep the CT, projection targets, and model on the same device
+Construct [TorchProjector](differentiable-projector.md) as `projector` with the
+CT geometry and detector dimensions. Supply one CT volume and one set of
+camera-to-world matrices and intrinsics per view. The legacy
+NumPy/CuPy projection pipeline does not provide autograd.
+Keep the CT, projection targets, and model on the same device
 and dtype; converting predicted data to NumPy breaks the gradient path.
 `fit_patient_motion` fits displacement targets; use a custom loss loop like
 the above for projection targets.

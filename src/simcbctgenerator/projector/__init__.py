@@ -1,19 +1,17 @@
-"""Simplified projector module for CBCT ray casting.
+"""CUDA simulation and differentiable PyTorch projection APIs."""
 
-This module provides minimal functionality for ray-based X-ray projection
-without scatter simulation, complex attenuation, or spectral processing.
-"""
-
-from .core import Projector
-from .volume import Volume
-from .device import Device, CBCT
 from . import geometry as geo
+from .legacy import Projector
+from .device import CBCT, Device
+from .differentiable import CameraPose, TorchProjector
+from .volume import Volume
 
-# Export main classes
 __all__ = [
     "Projector",
-    "Volume", 
+    "Volume",
     "Device",
     "CBCT",
     "geo",
+    "TorchProjector",
+    "CameraPose",
 ]

@@ -51,8 +51,55 @@ The experiment demonstrates image-based differentiability using real anatomy
 and a controlled deformation. Interpolation and approximate inversion introduce
 round-trip error, so exact image or parameter recovery is not expected. The
 summary includes the error from resampling with the known field for comparison.
-Projection fitting will require a differentiable projector; see
-[the motion API guide](../docs/api/differentiable-motion.md).
+For fitting against projections, use the example below.
+
+## Differentiable projection fitting
+
+For camera-pose and motion optimization from projections of the real thorax CT:
+
+```bash
+uv run --extra motion python examples/api_differentiable_projector_example.py
+```
+
+This fits motion amplitudes through nearest-neighbour projections and saves
+target, initial, and fitted projections plus CTs and a loss summary under
+`examples/output/api_differentiable_projector/`. For the optional camera-pose
+experiment, explicitly pass `--fit-pose --interpolation linear`. Nearest gather
+has CT gradients but no pose autograd connection. CuPy prepares anatomy once;
+the projector and optimization use PyTorch. See the
+[projector guide](../docs/api/differentiable-projector.md) for tensor conventions
+and the optional `--compile` flag.
+
+To reproduce the CUDA/PyTorch nearest-neighbour comparison and gradient tests:
+
+```bash
+uv run --extra evaluation python examples/validate_projector_nearest.py --compile
+```
+
+Results are written to `examples/output/projector_nearest_validation/`.
+Open `comparison_0.1mm.png` or `comparison_compiled_0.1mm.png` for the four-view
+CUDA/PyTorch comparison and magnified difference maps. `report.json` includes
+synchronized forward timings for CUDA, eager PyTorch, compiled PyTorch, and the
+replacement simulation adapter; `ct_reference_resampled.mha` stores the actual CT
+used. Use `--detector-scale 4 --steps-mm 0.1` for a 256×320 detector comparison.
+
+The simulation pipeline uses the original CUDA implementation in
+`simcbctgenerator.projector.legacy`; compiled tensor projection remains optional
+because it was slower at larger detector sizes.
+
+![Legacy CUDA versus compiled PyTorch, including signed differences](../docs/assets/projector/compiled_vs_cuda.png)
+
+To benchmark the **original CUDA texture kernel directly through PyTorch**:
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/benchmark_torch_cuda_projector.py --spacing-mm 0 --detector-scales 4 16 --repeats 50 --output-dir examples/output/torch_cuda_forward_native_ct
+```
+
+This checks bitwise equality, texture updates, and synchronized forward timings.
+PNG comparisons, arrays, the reference CT, and `report.json` are saved in the
+output directory. The binding is forward-only and builds with `nvcc` and Ninja.
+
+![Original kernel through CuPy versus PyTorch, zero difference](../docs/assets/projector/native_cuda_vs_cupy.png)
 
 ## Reconstruction
 
