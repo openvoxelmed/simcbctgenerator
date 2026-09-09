@@ -22,9 +22,11 @@ from .reconstruction import ProjectionPipeline, save_motion_config
 from .segmentation import SegmentationPipeline
 from .regression import RegressionPipeline
 from .phantom import PhantomPipeline
+from .projection_fitting import ProjectionFittingPipeline
 
 __all__ = [
     "ProjectionPipeline",
+    "ProjectionFittingPipeline",
     "PhantomPipeline",
     "save_motion_config",
     "SegmentationPipeline",

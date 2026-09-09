@@ -97,9 +97,27 @@ uv run --extra evaluation --extra cuda-projector python examples/benchmark_torch
 
 This checks bitwise equality, texture updates, and synchronized forward timings.
 PNG comparisons, arrays, the reference CT, and `report.json` are saved in the
-output directory. The binding is forward-only and builds with `nvcc` and Ninja.
+output directory. The binding builds with `nvcc` and Ninja. Add `--autograd` to
+also time forward calls with CT and camera gradients enabled.
 
 ![Original kernel through CuPy versus PyTorch, zero difference](../docs/assets/projector/native_cuda_vs_cupy.png)
+
+For **nearest CUDA forward, exact CT backward, and a trilinear camera surrogate**:
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/api_native_projector_fitting.py
+```
+
+This fits camera pose and motion separately on the real thorax CT. Outputs in
+`examples/output/native_projector_fitting/` include projection comparisons,
+loss curves, fitted motion fields, reference/deformed CTs, and the target CT
+resampled into reference space. Camera image alignment improves without full
+recovery of all six pose parameters; the report includes parameter errors as
+well as image losses. The existing simulation pipeline remains on legacy CUDA.
+
+![Nearest-forward pose fitting](../docs/assets/projector/native_pose_fit.png)
+
+![Nearest-forward motion fitting](../docs/assets/projector/native_motion_fit.png)
 
 ## Reconstruction
 
@@ -152,3 +170,25 @@ Output:
 - `examples/output/api_regression/fov_mask.mha`
 - `examples/output/api_regression/imagesTr/`
 - `examples/output/api_regression/labelsTr/`
+
+### Camera and dense motion fitting pipeline
+
+`api_projection_fitting_pipeline.py` uses the public `ProjectionFittingPipeline`
+to fit supplied log-attenuation projections. Choose `--mode pose` for camera
+optimization or `--mode motion` for a smooth dense displacement field with fixed
+cameras. All views in a motion fit must depict the same phase.
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/api_projection_fitting_pipeline.py \
+  --ct ct_reference.mha --projections projections.mha --geometry geometry.npz \
+  --mode motion --moving-ct ct_moving.mha --output-dir output/motion_fit
+```
+
+Geometry NPZ keys are `camera_to_world` `(V,4,4)` in LPS mm and `intrinsics`
+`(V,3,3)`. Projection MHA arrays are `(V,H,W)`. CT inputs are HU. The optional
+moving CT must share the reference grid and is used only for resampling, not
+fitting. Outputs include a projection comparison plot, fitted cameras, fields,
+reference/deformed CTs and the moving CT resampled into reference space.
+Without a moving CT, the resampled output is labelled as a fitted-CT round trip.
+The native projector example above exports compatible inputs from the real
+thorax CT, including both true and perturbed geometry NPZ files.

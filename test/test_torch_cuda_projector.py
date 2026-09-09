@@ -119,15 +119,207 @@ def test_stream_order_and_destruction(scene):
     torch.testing.assert_close(restored, expected, rtol=0, atol=0)
 
 
-def test_forward_only_contract(scene):
+def test_gradient_contract(scene):
     volume, tensor, device = scene
-    with pytest.raises(AssertionError):
-        CudaProjector(tensor.detach().requires_grad_())
-    native = CudaProjector(tensor)
+    native = CudaProjector(tensor.detach().requires_grad_())
     geometry = prepare_geometry(
         volume, device.get_camera_projection(), device=tensor.device
     )
-    with pytest.raises(RuntimeError, match="forward only"):
+    with pytest.raises(AssertionError, match="Camera gradients require explicit"):
         native.project(geometry.requires_grad_(), (32, 40))
     with pytest.raises(RuntimeError, match="contiguous CUDA float32"):
         native.update_volume(tensor.double())
+
+
+@pytest.mark.parametrize("step", [1.0, 0.1])
+def test_ct_adjoint_matches_forward_directional_derivative(scene, step):
+    volume, tensor, device = scene
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    )
+    reference = tensor.detach().clone().requires_grad_()
+    native = CudaProjector(reference, step=step)
+    generator = torch.Generator(device="cuda").manual_seed(9)
+    upstream = torch.randn((32, 40), device="cuda", generator=generator)
+    output = native.project(geometry, (32, 40))
+    (output * upstream).sum().backward()
+    direction = torch.randn(tensor.shape, device="cuda", generator=generator)
+    native.update_volume(direction)
+    expected = (native.project(geometry, (32, 40)) * upstream).sum()
+    actual = (reference.grad * direction).sum()
+    torch.testing.assert_close(actual, expected, rtol=3e-4, atol=0.02)
+    assert reference.grad.abs().sum() > 0
+
+
+def test_spectral_ct_gradient_matches_finite_difference(scene):
+    volume, tensor, device = scene
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    )
+    # Stay away from the clamp and fuzzy-material threshold discontinuities.
+    reference = (0.02 + tensor * 0.2).detach().requires_grad_()
+    sd = SimpleNamespace(
+        spectrum=[0.25, 0.5, 0.25], ratio_water=[1.5, 1, 0.8], ratio_bone=[2.5, 1, 0.7]
+    )
+    native = CudaProjector(reference, step=0.5, spectral_data=sd, T1=0.015, T2=0.04)
+    native.project(geometry, (32, 40)).mean().backward()
+    direction = (
+        torch.sin(
+            torch.arange(tensor.numel(), device="cuda").reshape(tensor.shape) * 0.001
+        )
+        * 0.002
+    )
+    epsilon = 0.1
+    with torch.no_grad():
+        native.update_volume(reference + epsilon * direction)
+        upper = native.project(geometry, (32, 40)).mean()
+        native.update_volume(reference - epsilon * direction)
+        lower = native.project(geometry, (32, 40)).mean()
+    expected = (upper - lower) / (2 * epsilon)
+    actual = (reference.grad * direction).sum()
+    torch.testing.assert_close(actual, expected, rtol=0.015, atol=2e-5)
+
+
+def test_saved_ct_survives_later_texture_updates(scene):
+    volume, tensor, device = scene
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    )
+    first = tensor.detach().clone().requires_grad_()
+    native = CudaProjector(first, pose_gradient="trilinear", step=1)
+    camera_a = geometry.detach().clone().requires_grad_()
+    first_loss = native.project(camera_a, (32, 40)).sum()
+    second = (tensor.flip(2) * 0.5).detach().requires_grad_()
+    native.update_volume(second)
+    camera_b = geometry.detach().clone().requires_grad_()
+    second_loss = native.project(camera_b, (32, 40)).sum()
+    native.step = 0.5  # Backward must use each forward call's saved settings.
+    (first_loss + second_loss).backward()
+    baseline = CudaProjector(first.detach(), pose_gradient="trilinear", step=1)
+    camera_ref = geometry.detach().clone().requires_grad_()
+    baseline.project(camera_ref, (32, 40)).sum().backward()
+    torch.testing.assert_close(camera_a.grad, camera_ref.grad, rtol=1e-4, atol=0.02)
+    assert not torch.allclose(camera_a.grad, camera_b.grad)
+    assert first.grad is not None and second.grad is not None
+
+
+@pytest.mark.parametrize("use_ramp", [False, True])
+def test_camera_surrogate_matches_linear_reference(scene, use_ramp):
+    from simcbctgenerator.projector import CameraPose, TorchProjector
+    from simcbctgenerator.projector.torch_cuda import prepare_differentiable_geometry
+
+    volume, tensor, device = scene
+    if use_ramp:
+        z, y, x = torch.meshgrid(
+            *(torch.arange(n, device="cuda") for n in tensor.shape), indexing="ij"
+        )
+        tensor = (0.002 + 0.0001 * x + 0.00003 * y + 0.0002 * z).float()
+    camera = device.get_camera_projection()
+    pose = CameraPose(
+        torch.tensor(
+            camera.world_from_camera3d.data, device="cuda", dtype=torch.float64
+        )[None]
+    )
+    with torch.no_grad():
+        pose.rotation[:] = pose.rotation.new_tensor([0.002, -0.003, 0.001])
+        pose.translation[:] = pose.translation.new_tensor([0.3, -0.2, 0.1])
+    intrinsics = pose.base.new_tensor(camera.intrinsic.data)
+    native = CudaProjector(tensor, step=1, pose_gradient="trilinear")
+    geometry = prepare_differentiable_geometry(volume, pose()[0], intrinsics)
+    torch.manual_seed(9)
+    upstream = torch.randn((32, 40), device="cuda", dtype=torch.float64)
+    affine = pose.base.new_tensor(volume.world_from_ijk.data)
+    spacing = torch.linalg.vector_norm(affine[:3, :3], dim=0)
+    reference = TorchProjector(
+        tuple(tensor.shape),
+        (32, 40),
+        spacing_xyz=spacing,
+        origin_lps=affine[:3, 3],
+        direction_lps=affine[:3, :3] / spacing,
+        step_mm=1,
+        max_ray_length_mm=1000,
+        interpolation="linear",
+        ray_chunk_size=128,
+    )
+    if not use_ramp:
+        # Trilinear derivatives jump at voxel centres. Exclude rays whose
+        # samples lie within 0.001 voxels of a knot: float32 CUDA and float64
+        # reference arithmetic may otherwise choose opposite one-sided slopes.
+        with torch.no_grad():
+            source, rays = reference._rays(pose(), intrinsics[None])
+            source_index = (source - reference.origin_lps) @ reference.world_to_index.T
+            directions = rays @ reference.world_to_index.T
+            entry, length = reference._ray_bounds(source_index, directions)
+            samples = reference.sample_number
+            index = (
+                source_index[:, None, None]
+                + (entry[..., None] + samples)[..., None] * directions[:, :, None]
+            )
+            active = samples < torch.ceil(length[..., None])
+            near_knot = ((index - index.round()).abs() < 0.001).any(-1) & active
+            stable = ~near_knot.any(-1).reshape(32, 40)
+            upstream *= stable
+            assert (stable & (length.reshape(32, 40) > 0)).sum() > 100
+    (native.project(geometry, (32, 40)) * upstream).sum().backward()
+    actual = torch.cat((pose.rotation.grad.flatten(), pose.translation.grad.flatten()))
+    pose.zero_grad()
+    (
+        reference(tensor.double()[None, None], pose(), intrinsics[None])[0, 0]
+        * upstream
+    ).sum().backward()
+    expected = torch.cat(
+        (pose.rotation.grad.flatten(), pose.translation.grad.flatten())
+    )
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
+
+
+def test_enabling_backward_keeps_forward_bitwise_equal(scene):
+    volume, tensor, device = scene
+    native = CudaProjector(tensor.detach().requires_grad_(), pose_gradient="trilinear")
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    ).requires_grad_()
+    differentiable = native.project(geometry, (32, 40))
+    with torch.no_grad():
+        inference = native.project(geometry, (32, 40))
+    assert differentiable.requires_grad
+    assert torch.equal(differentiable, inference)
+
+
+def test_spectral_transmission_clamp_has_zero_gradient(scene):
+    volume, tensor, device = scene
+    saturated = torch.full_like(tensor, 1000, requires_grad=True)
+    sd = SimpleNamespace(spectrum=[1.0], ratio_water=[1.0], ratio_bone=[1.0])
+    native = CudaProjector(saturated, step=1, spectral_data=sd)
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    )
+    native.project(geometry, (32, 40)).sum().backward()
+    assert torch.count_nonzero(saturated.grad) == 0
+
+
+def test_inplace_ct_edit_requires_texture_update(scene):
+    volume, tensor, device = scene
+    reference = tensor.detach().clone().requires_grad_()
+    native = CudaProjector(reference)
+    geometry = prepare_geometry(
+        volume, device.get_camera_projection(), device=tensor.device
+    )
+    with torch.no_grad():
+        reference.mul_(0.5)
+    with pytest.raises(AssertionError, match="update_volume"):
+        native.project(geometry, (32, 40))
+    native.update_volume(reference)
+    assert torch.isfinite(native.project(geometry, (32, 40))).all()
+
+
+def test_inference_mode_forward(scene):
+    volume, tensor, device = scene
+    with torch.inference_mode():
+        native = CudaProjector(tensor.clone())
+        geometry = prepare_geometry(
+            volume, device.get_camera_projection(), device=tensor.device
+        )
+        output = native.project(geometry, (32, 40))
+        assert torch.isfinite(output).all()
+        assert not output.requires_grad

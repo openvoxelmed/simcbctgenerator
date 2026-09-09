@@ -3,10 +3,12 @@
 `TorchProjector` computes cone-beam line integrals using PyTorch. It supports
 nearest-neighbour sampling by default, matching the legacy CUDA sampling rule.
 Gradients with respect to CT values continue through a deformed CT into the
-motion model or an explicitly parameterized displacement field. Integer gather
-does not connect camera pose or intrinsics to autograd. Camera-pose gradients
-require explicitly selecting `interpolation="linear"`, which changes sampling. CuPy remains available for anatomical
-preprocessing and the legacy CUDA projector.
+motion model or an explicitly parameterized displacement field. In this tensor
+implementation, camera-pose gradients require `interpolation="linear"`, which
+changes forward sampling. The native `CudaProjector` below instead preserves
+nearest forward and offers an explicit trilinear **surrogate** for camera
+gradients. CuPy remains available for anatomical preprocessing and the legacy
+CUDA projector.
 
 Install with `uv sync`. Imports are ordinary Python imports; there is no backend
 detection or fallback. The tensor interface requires explicit shapes and devices.
@@ -19,7 +21,7 @@ not the simulation default. The optional tensor simulation adapter remains in
 `simcbctgenerator.projector.core`; it supports `compile=True` and an explicit
 `torch_device="cpu"`. PyTorch is a base dependency.
 
-Use `TorchProjector` directly for autograd: the simulation adapter returns NumPy
+Use `TorchProjector` or `CudaProjector` directly for autograd: the simulation adapter returns NumPy
 and runs without gradients. Batched simulation cameras must share detector size.
 The old `threads` parameter is accepted for call compatibility and has no effect
 on the tensor adapter. The original CUDA code and its kernels remain unchanged:
@@ -28,13 +30,14 @@ on the tensor adapter. The original CUDA code and its kernels remain unchanged:
 from simcbctgenerator.projector.legacy import Projector as LegacyProjector
 ```
 
-## Original CUDA kernel through PyTorch (forward only)
+## Original CUDA kernel through PyTorch
 
 `simcbctgenerator.projector.torch_cuda.CudaProjector` wraps the original CUDA
 texture kernels with a small C++ binding. It does not use CuPy to allocate,
 update, or launch the projector. Kernel source, point textures, sample stepping,
-and accumulation order are unchanged. The binding supports monochromatic and
-polychromatic forward projection; gradient-requiring inputs are rejected.
+and accumulation order in forward are unchanged. The binding supports
+monochromatic and polychromatic projection, exact nearest CT gradients, and an
+optional trilinear camera-gradient surrogate.
 
 Install the build dependency with `uv sync --extra cuda-projector`. A compatible
 CUDA toolkit with `nvcc` and a C++ compiler must already be installed. The first
@@ -92,6 +95,120 @@ build plus texture setup took 31 seconds; cached startup took 0.16 seconds.
 
 [Original CT timing report](../assets/projector/native_cuda_benchmark.json),
 [3 mm CT timing report](../assets/projector/native_cuda_benchmark_3mm.json).
+
+### Exact CT backward and surrogate camera backward
+
+The native backward retraces the same ray intersections, nearest voxel choices,
+and repeated float32 steps as forward. For monochromatic projection it adds
+`step * upstream_gradient` to each visited voxel. Consecutive visits to a voxel
+are combined before atomic accumulation. For polychromatic projection it also
+differentiates the water/bone mixture and spectral logarithm; clamped nonpositive
+density and saturated transmission use zero derivatives. Material thresholds
+are piecewise differentiable. Spectral tables, volume bounds, and the
+world-to-index affine are fixed.
+
+CT gradients follow the input tensor through a differentiable warp to the motion
+parameters or displacement field. Call `update_volume` with each new deformed
+attenuation tensor, retaining its autograd graph. An in-place CT edit requires a
+texture update before another projection. Each forward saves its tensor and
+geometry for backward, so subsequent texture updates cannot change an earlier
+forward call's gradients.
+
+Camera gradients require **explicit** `pose_gradient="trilinear"`. Forward
+remains nearest neighbour. Backward uses trilinear spatial derivatives of the
+saved CT, propagates through ray normalization, and includes movement of the
+entry point on the box. The integer sample count stays fixed. This is a surrogate,
+not the derivative of the nearest-forward image with respect to pose, and need
+not decrease the nearest loss at every optimizer step. For spectra, the spatial
+surrogate is weighted by the nearest-forward spectral adjoints.
+
+```python
+from simcbctgenerator.projector import CameraPose
+from simcbctgenerator.projector.torch_cuda import (
+    CudaProjector, prepare_differentiable_geometry,
+)
+
+pose = CameraPose(world_from_camera[None])
+projector = CudaProjector(attenuation_zyx, pose_gradient="trilinear")
+optimizer = torch.optim.Adam(pose.parameters(), lr=1e-3)
+for _ in range(100):
+    optimizer.zero_grad()
+    geometry = prepare_differentiable_geometry(volume, pose()[0], intrinsics)
+    prediction = projector.project(geometry, detector_shape)
+    loss = (prediction - target).square().mean()
+    loss.backward()
+    optimizer.step()
+```
+
+The camera-to-world matrix is `(4,4)` and intrinsics `(3,3)`, on CUDA, float32 or
+float64. The geometry helper casts the packed input to float32 without detaching.
+Its tensor arithmetic can round differently from legacy NumPy preparation:
+use `prepare_geometry` for fixed cameras when testing bitwise legacy parity.
+With identical packed input, enabling backward does not change forward pixels.
+
+Backward supports first derivatives only. Atomic accumulation may vary slightly
+between runs. Tests compare the exact CT adjoint to forward directional
+derivatives, check spectral gradients by finite differences, and compare camera
+gradients to an independent trilinear reference away from voxel-centre knots.
+At those knots the interpolated derivative is discontinuous, so float32 and
+float64 coordinates can select different one-sided slopes.
+
+### Real-data native fitting example
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/api_native_projector_fitting.py
+```
+
+This uses the included real thorax CT at 6 mm spacing and two 64×64 views, with
+0.1 mm ray steps. It first fits six pose parameters per view with the camera
+surrogate, then fits LR/AP/SI motion amplitudes with the exact CT adjoint and
+fixed cameras. All targets and predictions use the original nearest CUDA forward.
+
+In 200 iterations, nearest projection MSE decreased:
+
+| Experiment | Initial MSE | Final MSE |
+|---|---|---|
+| Camera pose | 0.08895 | 0.0002513 |
+| Motion | 0.001646 | 4.97e-11 |
+
+The fitted motion amplitudes were 1.9998, 4.0003, and 10.0011 mm, versus targets
+2, 4, and 10 mm. Camera image alignment improved by 99.7%, but the six true pose
+parameters were **not fully recovered**: translation and rotation compensated
+for each other, with about 4.5 mm residual translation in each view. A low image
+loss alone is not proof of accurate camera calibration.
+
+![Nearest-forward camera fitting with the trilinear surrogate](../assets/projector/native_pose_fit.png)
+
+![Motion fitting with the exact nearest CT adjoint](../assets/projector/native_motion_fit.png)
+
+Outputs under `examples/output/native_projector_fitting/` include the plots,
+target/initial/fitted projection stacks, the resampled reference CT, target and
+fitted deformed CTs, the fitted forward field, and the target CT resampled into
+reference space. [The report](../assets/projector/native_fitting_report.json)
+stores all loss histories, camera parameters, amplitudes, and timings.
+
+On the RTX 5080, two-view forward took 0.87 ms; pose forward/backward took 4.68 ms;
+motion forward/backward including CT warp took 26.47 ms. These are synchronized
+medians of 20 warmed calls and exclude optimizer updates. They are separate
+from the larger-detector forward-only benchmarks above.
+
+To repeat the forward benchmark with autograd enabled:
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/benchmark_torch_cuda_projector.py --spacing-mm 0 --detector-scales 4 16 --repeats 50 --autograd --output-dir examples/output/torch_cuda_forward_after_backward
+```
+
+After adding backward, all compared forward pixels still match CuPy bitwise.
+Four-view forward medians with the original CT, 0.1 mm steps and NumPy output:
+
+| Detector | CuPy | Native inference | Native with autograd enabled |
+|---|---|---|---|
+| 256×320 | 2.127 ms | 1.550 ms | 1.658 ms |
+| 1024×1280 | 22.738 ms | 22.555 ms | 22.837 ms |
+
+Autograd adds graph bookkeeping without changing the forward kernel; the larger
+detector result remains within timing variability of CuPy. These timings do not
+include executing backward. [Raw measurements](../assets/projector/native_autograd_forward_benchmark.json).
 
 ## Tensor interface
 
@@ -333,3 +450,95 @@ Triton kernel or performance parity with the existing CUDA implementation is
 claimed in this first implementation. Validate float32 before experimenting
 with reduced precision. In linear mode, gradients are piecewise smooth and
 voxel boundaries and ray tangencies need not have unique derivatives.
+
+## Reusable fitting API and pipeline
+
+`ProjectionFitter` exposes `fit_pose`, `fit_motion`, and a differentiable
+`project` method for custom optimizers (including thorax-model parameters).
+It uses the native nearest-neighbour forward and the explicit trilinear camera
+surrogate described above. These helpers currently fit monochromatic log
+attenuation with MSE; measured detector counts must be calibrated and converted
+before calling them.
+
+```python
+from simcbctgenerator.projector.fitting import ProjectionFitter
+
+# mu: CUDA float32 (D,H,W), attenuation in mm^-1
+# volume: existing physical XYZ Volume describing the same CT grid
+# cameras: CUDA (V,4,4), camera-to-world in LPS mm
+# intrinsics: CUDA (V,3,3); target: CUDA (V,H,W)
+fitter = ProjectionFitter(mu, volume, intrinsics, target.shape[1:], step=0.1)
+pose = fitter.fit_pose(target, cameras, steps=200)
+motion = fitter.fit_motion(
+    target, pose.camera_to_world, mu.new_zeros((*mu.shape, 3)),
+    spacing_xyz=spacing_xyz, direction=direction_lps,
+    steps=200, lr=0.1, smoothness=0.01,
+)
+```
+
+Run these stages as appropriate to the data: fit pose with a static CT, or fit
+motion with known cameras. All motion views share **one motion phase and one
+dense field**. The field has shape `(D,H,W,3)`, with LPS-mm vectors, and
+pull-samples the reference CT at `x + field(x)` to produce the moving CT.
+This is the inverse direction of the thorax model's reference-to-phase field.
+The smoothness term is the sum of mean squared displacement differences divided
+by voxel spacing along each axis. It encourages smooth motion but does not
+ensure invertibility. Few projections do not uniquely determine a dense field;
+lower projection error alone does not establish anatomical recovery.
+
+For file-based use:
+
+```python
+from simcbctgenerator.api import ProjectionFittingPipeline
+
+result = ProjectionFittingPipeline(steps=200).run(
+    ct_path="ct_reference.mha",             # HU, original or pre-resampled grid
+    projections_path="projections.mha",   # array (V,H,W), log attenuation
+    geometry_path="geometry.npz",         # camera_to_world and intrinsics keys
+    output_dir="output/motion_fit",
+    mode="motion",                        # or "pose"
+    moving_ct_path="ct_moving.mha",        # optional, same physical grid
+)
+```
+
+The pipeline saves reference CT, initial/target/fitted projections, fitted
+camera matrices, settings and losses. Motion fitting also saves the fitted
+deformed CT, both field directions, and the supplied moving CT resampled into
+reference space. Without a moving CT, `ct_fitted_roundtrip.mha` is explicitly a
+round trip of the fitted CT, not an independent registration validation.
+The inverse uses fixed-point iteration; its composition RMS residual in mm is
+recorded in `report.json`. Exported fitted CT intensities correspond to the
+warped attenuation converted back to HU (the input conversion clips HU below
+-1000). Physical spacing, origin and direction are preserved.
+
+The executable example accepts real inputs and saves `projection_fit.png`:
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/api_projection_fitting_pipeline.py \
+    --ct ct_reference.mha --projections projections.mha --geometry geometry.npz \
+    --mode motion --moving-ct ct_moving.mha --output-dir output/motion_fit
+```
+
+To reproduce a controlled experiment with the included real thorax CT, first
+run `examples/api_native_projector_fitting.py`. It exports the CTs, projections,
+`geometry.npz`, and perturbed `geometry_initial.npz`. Feed its `pose_target.mha`
+with the perturbed geometry to pose mode, or `motion_target.mha` with the true
+geometry to motion mode. Those targets are rendered from real CT data; they
+are not measured detector acquisitions.
+
+Validated with the public pipeline on the included real thorax CT at 6 mm,
+two 64×64 views, a 0.1 mm ray step, and 200 Adam iterations:
+
+| Fit | Initial projection MSE | Final projection MSE |
+| --- | ---: | ---: |
+| Camera pose | 0.0889487 | 0.000252106 |
+| Dense motion, smoothness 0.01 | 0.00304615 | 2.46986e-7 |
+
+![Public pipeline camera fit](../assets/projector/pipeline_pose_fit.png)
+![Public pipeline dense motion fit](../assets/projector/pipeline_dense_motion_fit.png)
+![CT reference, fitted deformation, target and resampled target](../assets/projector/pipeline_ct_comparison.png)
+
+The CT plot uses central orthogonal slices with a shared HU window and physical
+aspect ratios. The example saves it as `ct_comparison.png`.
+Raw reports: [pose](../assets/projector/pipeline_pose_report.json) and
+[dense motion](../assets/projector/pipeline_dense_motion_report.json).

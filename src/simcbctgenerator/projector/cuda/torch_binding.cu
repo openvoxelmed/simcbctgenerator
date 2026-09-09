@@ -6,6 +6,7 @@
 
 #include "simple_project_kernel.cu"
 #include "polychromatic_project_kernel.cu"
+#include "project_backward.cuh"
 
 class TextureProjector {
 public:
@@ -111,7 +112,28 @@ private:
     cudaEvent_t ready_ = nullptr;
 };
 
+std::vector<torch::Tensor> project_backward(
+    torch::Tensor volume, torch::Tensor geometry, torch::Tensor upstream,
+    float step, float distance, int threads, torch::Tensor spectrum,
+    float t1, float t2, bool volume_gradient, bool pose_gradient) {
+    c10::cuda::CUDAGuard guard(volume.device());
+    auto grad_volume = torch::zeros(volume_gradient ? volume.sizes().vec() : std::vector<int64_t>{0}, volume.options());
+    auto grad_geometry = torch::zeros_like(geometry);
+    int height = upstream.size(0), width = upstream.size(1);
+    dim3 block(threads, threads);
+    dim3 grid((width+threads-1)/threads, (height+threads-1)/threads);
+    project_backward_kernel<<<grid, block, 0, at::cuda::getCurrentCUDAStream()>>>(
+        volume.data_ptr<float>(), geometry.data_ptr<float>(), upstream.data_ptr<float>(),
+        volume_gradient ? grad_volume.data_ptr<float>() : nullptr,
+        pose_gradient ? grad_geometry.data_ptr<float>() : nullptr,
+        width, height, volume.size(2), volume.size(1), volume.size(0), step, distance,
+        spectrum.data_ptr<float>(), spectrum.size(1), t1, t2);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {grad_volume, grad_geometry};
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
+    module.def("backward", &project_backward);
     pybind11::class_<TextureProjector>(module, "TextureProjector")
         .def(pybind11::init<torch::Tensor>())
         .def("update", &TextureProjector::update)

@@ -171,10 +171,15 @@ def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_trans
     xdr_image = xdr_reader.postprocess_xdr_image(xdr_image, temporal_average=None, slope=None, intercept=None, cast='uint16', clip=True)
     sitk_image = read_as_simpleitk(xdr_image, lps_orientation=True, save_header=True)
 
-    correction_matrix = np.array(xvi_reconstruction.scan.transform).reshape(4,4).T
+    if xvi_reconstruction.scan.transform:
+        correction_matrix = np.array(xvi_reconstruction.scan.transform).reshape(4,4).T
+    else:
+        logger.warning("no correction matrix was recorded! falling back to identity matrix.")
+        correction_matrix = np.eye(4)
     transform = eulerTransform(correction_matrix)
 
     if apply_correction:
+        logger.warning("CRITICAL: apply_correction is active and no transformation matrix was found! results are incorrect!")
         # Apply correction matrix
         resampled_image = resample(sitk_image, ctImage, transform)
     else:
@@ -203,9 +208,12 @@ def storeXDRasDICOM(path: Path, outputdir:Path, apply_correction=False)->sitk.Im
 
 def load_patient_list(path:str)-> np.ndarray:
 
-    if (Path.cwd()/path).exists():
-        with (Path.cwd()/path).open('r') as f:
+    # if (Path.cwd()/path).exists():
+    if (Path(path)).exists():
+        # with (Path.cwd()/path).open('r') as f:
+        with (Path(path)).open('r') as f:
             paths = [line.strip().split(',') for line in f.readlines()]
+            logger.info(paths)
         return np.array(paths) # prevents array to be non iterable in case of one patient
     raise FileNotFoundError()
 
@@ -214,6 +222,7 @@ def run(patient_list, datadir, outdir, apply_correction, overwrite):
     patient_list = load_patient_list(patient_list)
     recurse_folders(datadir, paths)
     ids = list(map(lambda x: x.name.split('_')[1],paths))
+    logger.info(paths)
     patient_paths_list = [(x,v) for (x,v) in zip(ids,paths)]
     patient_paths = {}
     for id, patient_path in patient_paths_list:
@@ -222,6 +231,7 @@ def run(patient_list, datadir, outdir, apply_correction, overwrite):
         else:
             patient_paths[id] = [patient_path]
 
+        logger.info(patient_paths)
     for cdl_id, patient_id in patient_list:
         if patient_id not in patient_paths.keys():
             logger.warning(f"Patient {patient_id} not found in {datadir}")

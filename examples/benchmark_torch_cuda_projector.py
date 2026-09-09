@@ -33,6 +33,11 @@ def main():
     parser.add_argument("--steps-mm", type=float, nargs="+", default=[0.1])
     parser.add_argument("--spacing-mm", type=float, default=3)
     parser.add_argument("--repeats", type=int, default=30)
+    parser.add_argument(
+        "--autograd",
+        action="store_true",
+        help="Also time forward with CT and camera gradients enabled",
+    )
     args = parser.parse_args()
     assert args.repeats > 0 and min(args.detector_scales) > 0
     torch.set_num_threads(4)
@@ -158,6 +163,34 @@ def main():
                     native_update_project(), legacy_update_project()
                 )
             results.append(record)
+            if args.autograd:
+                differentiable = CudaProjector(
+                    tensor.detach().requires_grad_(),
+                    step=step,
+                    pose_gradient="trilinear",
+                )
+
+                def autograd_host():
+                    return np.stack(
+                        [
+                            differentiable.project(
+                                prepare_geometry(
+                                    volume, camera, device=tensor.device
+                                ).requires_grad_(),
+                                shape,
+                            )
+                            .detach()
+                            .cpu()
+                            .numpy()
+                            .copy()
+                            for camera in cameras
+                        ]
+                    )
+
+                np.testing.assert_array_equal(autograd_host(), expected)
+                record["torch_autograd_host_output"] = benchmark(
+                    autograd_host, args.repeats
+                )
             name = f"comparison_{shape[0]}x{shape[1]}_{step:g}mm"
             np.savez_compressed(
                 args.output_dir / f"{name}.npz",
