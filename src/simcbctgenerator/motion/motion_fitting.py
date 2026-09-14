@@ -13,10 +13,24 @@ from torch import Tensor
 from simcbctgenerator.motion.differentiable_motion import (
     DifferentiableThoraxAbdomenMotion,
 )
+from simcbctgenerator.motion.differentiable_pelvis import DifferentiablePelvisMotion
 from simcbctgenerator.motion.field_operations import (
     bending_energy,
     jacobian_determinant,
 )
+
+MotionModel = DifferentiableThoraxAbdomenMotion | DifferentiablePelvisMotion
+
+
+def _reference_tensor(model: MotionModel) -> Tensor:
+    return model.motion_basis if isinstance(model, DifferentiablePelvisMotion) else model.lung_basis
+
+
+def _model_settings(model: MotionModel) -> dict:
+    if isinstance(model, DifferentiablePelvisMotion):
+        return model.get_extra_state()
+    return dict(reference_phase=model.reference_phase, enable_heart=model.enable_heart,
+                enable_abdomen=model.enable_abdomen)
 
 
 @dataclass(frozen=True)
@@ -50,14 +64,22 @@ class MotionFitResult:
 
 
 def anatomical_region_masks(
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     *,
     shell_width_mm: float = 5.0,
     diaphragm_width_mm: float = 10.0,
 ) -> dict[str, Tensor]:
-    """Construct balanced lung subregions from the fixed patient geometry."""
+    """Construct lung subregions or pelvis surrogate/fixed regions."""
     if shell_width_mm <= 0 or diaphragm_width_mm <= 0:
         raise ValueError("region widths must be positive")
+    if isinstance(model, DifferentiablePelvisMotion):
+        inside = model.surrogate_signed_distance >= 0
+        return dict(
+            whole_surrogate=inside,
+            shell=inside & (model.surrogate_signed_distance <= shell_width_mm),
+            core=model.surrogate_signed_distance > shell_width_mm,
+            fixed=model.no_deformation_signed_distance >= 0,
+        )
     lung = model.lung_signed_distance >= 0
     if not torch.any(lung):
         raise ValueError("lung_signed_distance does not contain an interior")
@@ -102,14 +124,14 @@ def _robust(value: Tensor, epsilon: float) -> Tensor:
 
 
 def _validate_inputs(
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     phases: Tensor,
     targets: Tensor,
     regions: Mapping[str, Tensor] | None,
 ) -> None:
     if phases.ndim != 1 or phases.numel() == 0 or not torch.isfinite(phases).all():
         raise ValueError("phases must be non-empty, finite, and one-dimensional")
-    expected = (phases.numel(), *model.lung_basis.shape)
+    expected = (phases.numel(), *_reference_tensor(model).shape)
     if targets.shape != expected:
         raise ValueError(
             f"target_fields must have shape {expected}, got {tuple(targets.shape)}"
@@ -117,7 +139,7 @@ def _validate_inputs(
     if not torch.isfinite(targets).all():
         raise ValueError("target_fields contains non-finite values")
     if regions:
-        spatial_shape = model.lung_basis.shape[:3]
+        spatial_shape = _reference_tensor(model).shape[:3]
         for name, mask in regions.items():
             if mask.shape != spatial_shape:
                 raise ValueError(
@@ -126,7 +148,7 @@ def _validate_inputs(
 
 
 def motion_loss(
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     phases: Tensor,
     target_fields: Tensor,
     *,
@@ -136,10 +158,8 @@ def motion_loss(
 ) -> tuple[Tensor, dict[str, Tensor], Tensor]:
     """Compute the complete robust multi-phase fitting objective."""
     config = config or MotionFitConfig()
-    phases = phases.to(device=model.lung_basis.device, dtype=model.lung_basis.dtype)
-    targets = target_fields.to(
-        device=model.lung_basis.device, dtype=model.lung_basis.dtype
-    )
+    phases = phases.to(_reference_tensor(model))
+    targets = target_fields.to(_reference_tensor(model))
     _validate_inputs(model, phases, targets, regions)
     prediction = model(phases)
     residual = prediction - targets
@@ -176,7 +196,10 @@ def motion_loss(
     safe_target = target_jacobian.clamp_min(config.jacobian_epsilon)
     log_jacobian_residual = torch.log(safe_prediction) - torch.log(safe_target)
     jacobian_loss = _robust(log_jacobian_residual, 0.05).mean()
-    fold_mask = (model.lung_signed_distance >= 0) | (model.abdomen_signed_distance >= 0)
+    fold_mask = (
+        model.surrogate_signed_distance >= 0 if isinstance(model, DifferentiablePelvisMotion)
+        else (model.lung_signed_distance >= 0) | (model.abdomen_signed_distance >= 0)
+    )
     fold_penalty = torch.relu(config.fold_margin - predicted_jacobian).square()
     folding_loss = (
         fold_penalty[..., fold_mask].mean()
@@ -226,7 +249,7 @@ def _record(
 
 
 def fit_patient_motion(
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     phases: Tensor,
     target_fields: Tensor,
     *,
@@ -241,10 +264,10 @@ def fit_patient_motion(
     """
     config = config or MotionFitConfig()
     phases = torch.as_tensor(
-        phases, dtype=model.lung_basis.dtype, device=model.lung_basis.device
+        phases, dtype=_reference_tensor(model).dtype, device=_reference_tensor(model).device
     )
     targets = torch.as_tensor(
-        target_fields, dtype=model.lung_basis.dtype, device=model.lung_basis.device
+        target_fields, dtype=_reference_tensor(model).dtype, device=_reference_tensor(model).device
     ).detach()
     phases = phases.detach()
     _validate_inputs(model, phases, targets, regions)
@@ -255,10 +278,14 @@ def fit_patient_motion(
         name: parameter.detach().clone() for name, parameter in model.named_parameters()
     }
     groups = model.parameter_groups()
+    global_amplitudes = (
+        groups['amplitudes'] if isinstance(model, DifferentiablePelvisMotion)
+        else [model.raw_si_amplitude, model.raw_abdomen_amplitude]
+    )
     stages: Sequence[tuple[str, list[torch.nn.Parameter], int]] = (
         (
             "temporal_global",
-            groups["temporal"] + [model.raw_si_amplitude, model.raw_abdomen_amplitude],
+            groups["temporal"] + global_amplitudes,
             config.adam_steps_per_stage[0],
         ),
         (
@@ -347,7 +374,7 @@ def fit_patient_motion(
 
 def save_motion_checkpoint(
     path: str | Path,
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     result: MotionFitResult,
     *,
     metadata: Mapping[str, Any] | None = None,
@@ -356,11 +383,7 @@ def save_motion_checkpoint(
     """Save fitted state, physical parameters, loss history, and conventions."""
     payload = {
         "model_state_dict": model.state_dict(),
-        "model_settings": {
-            "reference_phase": model.reference_phase,
-            "enable_heart": model.enable_heart,
-            "enable_abdomen": model.enable_abdomen,
-        },
+        "model_settings": _model_settings(model),
         "physical_parameters": result.physical_parameters,
         "losses": result.losses,
         "metadata": dict(metadata or {}),
@@ -378,7 +401,7 @@ def save_motion_checkpoint(
 
 def load_motion_checkpoint(
     path: str | Path,
-    model: DifferentiableThoraxAbdomenMotion,
+    model: MotionModel,
     *,
     map_location: str | torch.device | None = None,
 ) -> dict[str, Any]:
@@ -390,12 +413,9 @@ def load_motion_checkpoint(
             "checkpoint is missing model_settings; re-save it with the original model"
         )
     # Checkpoints predating thorax-only mode always included the abdomen.
-    settings = {"enable_abdomen": True, **settings}
-    if settings != {
-        "reference_phase": model.reference_phase,
-        "enable_heart": model.enable_heart,
-        "enable_abdomen": model.enable_abdomen,
-    }:
+    if not isinstance(model, DifferentiablePelvisMotion):
+        settings = {"enable_abdomen": True, **settings}
+    if settings != _model_settings(model):
         raise ValueError(f"construct the model with checkpoint settings: {settings}")
     model.load_state_dict(payload["model_state_dict"])
     return payload

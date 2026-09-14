@@ -14,6 +14,12 @@ from .field_operations import (
     smoothness_energy,
     warp_volume,
 )
+from .differentiable_pelvis import (
+    DifferentiablePelvisMotion,
+    FixedPelvisMotionGeometry,
+    PelvisMotionInitialValues,
+    preprocess_pelvis_geometry,
+)
 from .motion_fitting import (
     MotionFitConfig,
     MotionFitResult,
@@ -26,6 +32,10 @@ from .motion_fitting import (
 )
 
 __all__ = [
+    "DifferentiablePelvisMotion",
+    "FixedPelvisMotionGeometry",
+    "PelvisMotionInitialValues",
+    "preprocess_pelvis_geometry",
     "DifferentiableThoraxAbdomenMotion",
     "FixedMotionGeometry",
     "MotionModelInitialValues",

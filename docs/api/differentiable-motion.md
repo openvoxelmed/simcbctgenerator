@@ -1,5 +1,7 @@
 # Differentiable motion model
 
+For the pelvis counterpart, see [differentiable pelvis motion](differentiable-pelvis.md).
+
 The differentiable motion API separates patient-specific preprocessing from
 continuous optimization. Compute morphology, connected components, signed
 distance maps, and propagated anatomical direction fields once. Store them in
