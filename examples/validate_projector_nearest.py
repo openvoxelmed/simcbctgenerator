@@ -27,6 +27,7 @@ from simcbctgenerator.projector import (
     CameraPose,
     TorchProjector,
     Volume,
+    attenuation_from_hu,
     geo,
 )
 from simcbctgenerator.projector.legacy import Projector
@@ -141,7 +142,7 @@ def main():
         _project_root / "test/test_data/thorax/mask.mha",
         3.0,
     )
-    mu = np.maximum((sitk.GetArrayFromImage(ct) + 1000) / 53220, 0)
+    mu = attenuation_from_hu(sitk.GetArrayFromImage(ct))
     centre = ct.TransformContinuousIndexToPhysicalPoint(
         [(n - 1) / 2 for n in ct.GetSize()]
     )
@@ -162,14 +163,7 @@ def main():
         ).get_camera_projection()
         for angle in (0, 37, 90, 147)
     ]
-    affine = np.eye(4)
-    affine[:3, :3] = np.array(ct.GetDirection()).reshape(3, 3) @ np.diag(
-        ct.GetSpacing()
-    )
-    affine[:3, 3] = ct.GetOrigin()
-    legacy_volume = Volume(
-        mu.transpose(2, 1, 0), anatomical_from_IJK=geo.FrameTransform(affine)
-    )
+    legacy_volume = Volume.from_sitk(ct, mu)
     reference = torch.tensor(mu, device="cuda")[None, None]
     poses = reference.new_tensor(
         np.stack([camera.world_from_camera3d.data for camera in cameras])

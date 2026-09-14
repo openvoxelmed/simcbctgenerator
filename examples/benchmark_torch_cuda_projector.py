@@ -19,7 +19,7 @@ import torch
 
 from api_differentiable_motion_example import load_images
 from validate_projector_nearest import benchmark, save_comparison
-from simcbctgenerator.projector import CBCT, Volume, geo
+from simcbctgenerator.projector import CBCT, Volume, attenuation_from_hu, geo
 from simcbctgenerator.projector.legacy import Projector as LegacyProjector
 from simcbctgenerator.projector.torch_cuda import CudaProjector, prepare_geometry
 
@@ -52,15 +52,8 @@ def main():
             ROOT / "test/test_data/thorax/mask.mha",
             args.spacing_mm,
         )
-    mu = np.maximum((sitk.GetArrayFromImage(ct) + 1000) / 53220, 0)
-    affine = np.eye(4)
-    affine[:3, :3] = np.array(ct.GetDirection()).reshape(3, 3) @ np.diag(
-        ct.GetSpacing()
-    )
-    affine[:3, 3] = ct.GetOrigin()
-    volume = Volume(
-        mu.transpose(2, 1, 0), anatomical_from_IJK=geo.FrameTransform(affine)
-    )
+    mu = attenuation_from_hu(sitk.GetArrayFromImage(ct))
+    volume = Volume.from_sitk(ct, mu)
     tensor = torch.tensor(mu, device="cuda")
     cupy_volume = cp.from_dlpack(tensor)
     centre = ct.TransformContinuousIndexToPhysicalPoint(

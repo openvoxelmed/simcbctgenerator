@@ -1,13 +1,18 @@
 """Fit native nearest-forward projections to log-attenuation observations."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 from torch import Tensor
 
-from simcbctgenerator.motion.field_operations import warp_volume
+from simcbctgenerator.motion.field_operations import smoothness_energy, warp_volume
 from .differentiable import CameraPose
 from .torch_cuda import CudaProjector, prepare_differentiable_geometry
+from .volume import Volume
 
 
 @dataclass
@@ -29,7 +34,15 @@ class ProjectionFitter:
     Camera backward uses the trilinear surrogate; forward stays nearest.
     """
 
-    def __init__(self, attenuation, volume, intrinsics, detector_shape, *, step=0.1):
+    def __init__(
+        self,
+        attenuation: Tensor,
+        volume: Volume,
+        intrinsics: Tensor,
+        detector_shape: tuple[int, int],
+        *,
+        step: float = 0.1,
+    ) -> None:
         assert intrinsics.ndim == 3 and intrinsics.shape[1:] == (3, 3)
         self.attenuation = attenuation.detach().contiguous()
         self.volume = volume
@@ -39,10 +52,11 @@ class ProjectionFitter:
             self.attenuation, step=step, pose_gradient="trilinear"
         )
 
-    def project(self, attenuation, camera_to_world):
+    def project(self, attenuation: Tensor, camera_to_world: Tensor) -> Tensor:
         """Differentiable rendering, also usable with a caller's optimizer/model."""
         assert camera_to_world.shape == (len(self.intrinsics), 4, 4)
-        self.native.update_volume(attenuation.contiguous())
+        if attenuation is not self.native.volume:
+            self.native.update_volume(attenuation.contiguous())
         return torch.stack(
             [
                 self.native.project(
@@ -53,12 +67,18 @@ class ProjectionFitter:
             ]
         )
 
-    def _fit(self, target, render, optimizer, steps, penalty):
+    def _fit(
+        self,
+        target: Tensor,
+        render: Callable[[], Tensor],
+        optimizer: torch.optim.Optimizer,
+        steps: int,
+        penalty: Callable[[], Tensor | float],
+    ) -> tuple[Tensor, Tensor, list[float], list[float]]:
         assert target.shape == (len(self.intrinsics), *self.detector_shape)
         assert steps > 0
         target = target.detach()
-        with torch.no_grad():
-            initial = render().detach()
+        initial = None
         projection_losses, objective_losses = [], []
         for iteration in range(steps + 1):
             optimizer.zero_grad(set_to_none=True)
@@ -67,6 +87,10 @@ class ProjectionFitter:
                 data_loss = (prediction - target).square().mean()
                 objective = data_loss + penalty()
             assert torch.isfinite(objective), "Non-finite fitting objective"
+            # Enabling backward leaves forward bitwise unchanged, so the first
+            # prediction is also the initial state.
+            if initial is None:
+                initial = prediction.detach()
             projection_losses.append(data_loss.item())
             objective_losses.append(objective.item())
             if iteration < steps:
@@ -76,13 +100,13 @@ class ProjectionFitter:
 
     def fit_pose(
         self,
-        target,
-        camera_to_world,
+        target: Tensor,
+        camera_to_world: Tensor,
         *,
-        steps=200,
-        translation_lr=0.1,
-        rotation_lr=0.001,
-    ):
+        steps: int = 200,
+        translation_lr: float = 0.1,
+        rotation_lr: float = 0.001,
+    ) -> ProjectionFitResult:
         """Fit independent six-parameter local corrections for each view."""
         assert translation_lr > 0 and rotation_lr > 0
         pose = CameraPose(camera_to_world)
@@ -103,16 +127,16 @@ class ProjectionFitter:
 
     def fit_motion(
         self,
-        target,
-        camera_to_world,
-        initial_pull_displacement,
+        target: Tensor,
+        camera_to_world: Tensor,
+        initial_pull_displacement: Tensor,
         *,
-        spacing_xyz,
-        direction,
-        steps=200,
-        lr=0.1,
-        smoothness=0.01,
-    ):
+        spacing_xyz: Sequence[float] | Tensor,
+        direction: np.ndarray | Tensor,
+        steps: int = 200,
+        lr: float = 0.1,
+        smoothness: float = 0.01,
+    ) -> ProjectionFitResult:
         """Fit (D,H,W,3) LPS-mm pull vectors on the CT grid, shared by all views.
 
         The deformed CT samples reference CT at x + field(x). This is the
@@ -121,22 +145,18 @@ class ProjectionFitter:
         It does not guarantee an invertible field or unique anatomical recovery.
         """
         assert initial_pull_displacement.shape == (*self.attenuation.shape, 3)
-        assert lr > 0 and smoothness > 0
+        assert lr > 0 and smoothness >= 0
         field = torch.nn.Parameter(initial_pull_displacement.detach().clone())
         cameras = camera_to_world.detach()
 
-        def render():
+        def render() -> Tensor:
             moving = warp_volume(
                 self.attenuation[None, None], field, spacing_xyz, direction
             )[0, 0]
             return self.project(moving, cameras)
 
-        def penalty():
-            return smoothness * sum(
-                (field.diff(dim=axis) / spacing_xyz[2 - axis]).square().mean()
-                for axis in range(3)
-                if field.shape[axis] > 1
-            )
+        def penalty() -> Tensor:
+            return smoothness * smoothness_energy(field, spacing_xyz, direction)
 
         outputs = self._fit(
             target, render, torch.optim.Adam([field], lr=lr), steps, penalty

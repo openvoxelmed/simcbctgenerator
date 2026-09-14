@@ -481,9 +481,10 @@ motion with known cameras. All motion views share **one motion phase and one
 dense field**. The field has shape `(D,H,W,3)`, with LPS-mm vectors, and
 pull-samples the reference CT at `x + field(x)` to produce the moving CT.
 This is the inverse direction of the thorax model's reference-to-phase field.
-The smoothness term is the sum of mean squared displacement differences divided
-by voxel spacing along each axis. It encourages smooth motion but does not
-ensure invertibility. Few projections do not uniquely determine a dense field;
+The smoothness term is `field_operations.smoothness_energy`: the mean squared
+first spatial derivative of the displacement in world coordinates, using central
+differences and the CT direction cosines. It encourages smooth motion but does
+not ensure invertibility. Few projections do not uniquely determine a dense field;
 lower projection error alone does not establish anatomical recovery.
 
 For file-based use:

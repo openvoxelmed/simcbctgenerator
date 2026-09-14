@@ -121,6 +121,11 @@ class CudaProjector:
             )
         )
 
+    @property
+    def volume(self):
+        """The tensor currently mirrored in the CUDA texture."""
+        return self._volume
+
     def update_volume(self, volume):
         """Copy a new ZYX attenuation tensor into the resident CUDA texture."""
         self.texture.update(volume.detach())

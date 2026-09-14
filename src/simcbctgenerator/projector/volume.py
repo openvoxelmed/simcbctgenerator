@@ -29,6 +29,15 @@ from typing import Optional, Tuple
 import numpy as np
 from .geometry import FrameTransform, frame_transform
 
+HU_TO_ATTENUATION_SCALE = 53220.0
+
+
+def attenuation_from_hu(hu, *, hu_scale: float = HU_TO_ATTENUATION_SCALE):
+    """Convert Hounsfield units to linear attenuation in mm^-1."""
+    if isinstance(hu, np.ndarray):
+        return np.maximum(hu + 1000, 0) / hu_scale
+    return (hu + 1000).clamp_min(0) / hu_scale
+
 
 class Volume:
     """Simplified volume class for CT data and materials."""
@@ -93,6 +102,30 @@ class Volume:
         return self.data
 
 
+
+    @classmethod
+    def from_sitk(cls, image, data: np.ndarray) -> "Volume":
+        """Build a Volume on a SimpleITK image's LPS grid from a ZYX array.
+
+        Args:
+            image: SimpleITK image supplying direction, spacing and origin
+            data: 3D array in ZYX order, transposed here to the XYZ layout
+
+        Returns:
+            Volume object
+        """
+        affine = np.eye(4)
+        affine[:3, :3] = np.array(image.GetDirection()).reshape(3, 3) @ np.diag(
+            image.GetSpacing()
+        )
+        affine[:3, 3] = image.GetOrigin()
+        # spacing stays at its default: the projection kernels ignore the
+        # voxel-size entries of the packed geometry, and every caller relies
+        # on the identity value already being packed there.
+        return cls(
+            np.asarray(data).transpose(2, 1, 0),
+            anatomical_from_IJK=FrameTransform(affine),
+        )
 
     @classmethod
     def from_data(

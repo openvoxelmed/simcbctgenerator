@@ -192,3 +192,50 @@ reference/deformed CTs and the moving CT resampled into reference space.
 Without a moving CT, the resampled output is labelled as a fitted-CT round trip.
 The native projector example above exports compatible inputs from the real
 thorax CT, including both true and perturbed geometry NPZ files.
+
+### White-background lung fitting animations
+
+Two separate presentation demos use the real thorax CT and its lung label:
+
+```bash
+uv run --extra evaluation --extra cuda-projector python examples/animate_projector_fitting.py
+uv run --extra evaluation --extra cuda-projector python examples/animate_motion_fitting.py
+```
+
+Both produce a 1600×900 looping GIF with translucent lungs and a faint reference-body outline,
+a loss curve on the right, and **one true lateral projection** shown as
+target/current/absolute error. Only these three labels, the loss axes and the
+MSE/reduction readout are displayed; the projection panels are enlarged.
+Image and error scales stay fixed. Every frame
+uses actual optimization states. Targets are rendered from the real CT, not
+measured detector acquisitions. The supplied segmentation (label 3) defines
+the lung surface; no bone isosurface is shown.
+
+- **Camera fitting:** starts with a 62 mm local translation and approximately
+  12° rotation. The CT stays fixed while pose changes. The main 3D scene includes the moving
+  camera cone, source trajectory and reference cone; there is no minimap. Output:
+  `output/animated_projector_fitting/camera_fitting.gif`.
+- **Motion fitting:** keeps the lateral camera fixed and optimizes the thorax
+  model's three breathing amplitudes plus four overlapping local deformation
+  coefficients, changing its displacement field asymmetrically. The target is
+  fixed throughout fitting; no random jitter is added to the loss or animation.
+  A differentiable spatial filter smooths sharp field transitions before warping
+  (27 mm support at the default spacing). Target/fitted minimum Jacobian
+  determinants are recorded in the summary to check for folds. The teal
+  lung surface follows that field in physical millimetres; pale orange shows
+  the target. This is model-parameter fitting, not unconstrained dense-field
+  optimization. Output: `output/animated_motion_fitting/motion_fitting.gif`.
+
+A single lateral image does not uniquely establish the pose or 3D motion.
+The demos show projection alignment without claiming unique parameter recovery.
+
+Both scripts save endpoint PNGs, a resampled reference CT, `optimization.npz`
+and a summary. Motion also exports target/fitted deformed CTs, the fitted
+forward field, and target CT resampled back into reference space. The shared
+`projector_animation_scene.py` contains only example loading and drawing code;
+the production projector API is unchanged.
+
+Options: `--ct`, `--labels`, `--spacing-mm` (3), `--detector-size` (128), `--steps`
+(350 for either demo), `--frames` (81), `--fps` (10), and `--output-dir`.
+Paths show optimization steps, not an acquisition orbit. CUDA/Ninja are needed
+for fitting; Matplotlib, Pillow and scikit-image render the GIFs.

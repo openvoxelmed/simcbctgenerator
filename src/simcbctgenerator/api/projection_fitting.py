@@ -1,25 +1,44 @@
+###############################################################################
+# simcbctgenerator
+#
+# Copyright 2025 Lukas Zimmermann and Michael Rauter
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+###############################################################################
+
 """File-based camera and dense motion fitting with the native CUDA projector."""
 
+from __future__ import annotations
+
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import SimpleITK as sitk
 import torch
+from pydantic import BaseModel, Field
 
 from simcbctgenerator.motion.field_operations import (
     compose_displacements,
     invert_displacement,
     warp_volume,
 )
-from simcbctgenerator.projector import Volume, geo
+from simcbctgenerator.projector import Volume, attenuation_from_hu
 from simcbctgenerator.projector.fitting import ProjectionFitter, ProjectionFitResult
 
 
-@dataclass
-class ProjectionFittingPipeline:
+class ProjectionFittingPipeline(BaseModel):
     """Fit supplied projections to a CT; save images, geometry and loss history.
 
     CT is HU. Projection MHA is (views,rows,columns) log attenuation. Geometry
@@ -28,14 +47,75 @@ class ProjectionFittingPipeline:
     The supplied CT grid is retained; resample it before calling if desired.
     """
 
-    steps: int = 200
-    step_mm: float = 0.1
-    translation_lr: float = 0.1
-    rotation_lr: float = 0.001
-    motion_lr: float = 0.1
-    smoothness: float = 0.01
-    hu_scale: float = 53220.0
+    steps: int = Field(default=200, gt=0)
+    step_mm: float = Field(default=0.1, gt=0)
+    translation_lr: float = Field(default=0.1, gt=0)
+    rotation_lr: float = Field(default=0.001, gt=0)
+    motion_lr: float = Field(default=0.1, gt=0)
+    smoothness: float = Field(default=0.01, ge=0)
+    hu_scale: float = Field(default=53220.0, gt=0)
     device: str = "cuda"
+
+    def _load_ct(
+        self, ct_path
+    ) -> tuple[sitk.Image, torch.Tensor, torch.Tensor, Volume]:
+        """Return the CT image with its HU tensor, attenuation and XYZ Volume."""
+        ct = sitk.ReadImage(str(ct_path), sitk.sitkFloat32)
+        reference = torch.tensor(sitk.GetArrayFromImage(ct), device=self.device)
+        mu = attenuation_from_hu(reference, hu_scale=self.hu_scale)
+        return ct, reference, mu, Volume.from_sitk(ct, mu.cpu().numpy())
+
+    def _load_geometry(self, geometry_path) -> tuple[torch.Tensor, torch.Tensor]:
+        """Read camera_to_world (V,4,4) and intrinsics (V,3,3) from an NPZ."""
+        with np.load(geometry_path) as geometry:
+            cameras, intrinsics = geometry["camera_to_world"], geometry["intrinsics"]
+        options = {"device": self.device, "dtype": torch.float32}
+        return torch.tensor(cameras, **options), torch.tensor(intrinsics, **options)
+
+    @staticmethod
+    def _save_image(values, reference: sitk.Image, path: Path, vector=False) -> None:
+        image = sitk.GetImageFromArray(values.cpu().numpy(), isVector=vector)
+        image.CopyInformation(reference)
+        sitk.WriteImage(image, str(path))
+
+    def _save_motion_outputs(
+        self, result, ct, mu, direction, output: Path, moving_ct_path
+    ) -> float:
+        """Write fitted fields and CTs; return the inverse composition RMS in mm."""
+        spacing = ct.GetSpacing()
+        field = result.pull_displacement
+        inverse = invert_displacement(field, spacing, direction)
+        moving = (
+            warp_volume(mu[None, None], field, spacing, direction)[0, 0] * self.hu_scale
+            - 1000
+        )
+        self._save_image(moving, ct, output / "ct_deformed_fitted.mha")
+        self._save_image(field, ct, output / "pull_field_fitted.mha", vector=True)
+        self._save_image(
+            inverse, ct, output / "reference_to_phase_field.mha", vector=True
+        )
+        residual = compose_displacements(inverse, field, spacing, direction)
+        if moving_ct_path is not None:
+            moving_image = sitk.ReadImage(str(moving_ct_path), sitk.sitkFloat32)
+            if (
+                moving_image.GetSize() != ct.GetSize()
+                or not np.allclose(moving_image.GetSpacing(), spacing)
+                or not np.allclose(moving_image.GetOrigin(), ct.GetOrigin())
+                or not np.allclose(moving_image.GetDirection(), ct.GetDirection())
+            ):
+                raise ValueError("moving CT must share the reference CT grid")
+            moving = torch.tensor(
+                sitk.GetArrayFromImage(moving_image), device=self.device
+            )
+            self._save_image(moving, ct, output / "ct_moving_target.mha")
+        registered = warp_volume(moving[None, None], inverse, spacing, direction)[0, 0]
+        name = (
+            "ct_target_in_reference_space.mha"
+            if moving_ct_path
+            else "ct_fitted_roundtrip.mha"
+        )
+        self._save_image(registered, ct, output / name)
+        return residual.square().sum(-1).mean().sqrt().item()
 
     def run(
         self,
@@ -53,34 +133,21 @@ class ProjectionFittingPipeline:
         used to demonstrate resampling into reference space, never as a loss.
         Without it, the saved resampled CT is a fitted-CT round trip.
         """
-        assert mode in ("pose", "motion")
-        assert self.hu_scale > 0
-        assert moving_ct_path is None or mode == "motion"
+        if mode not in ("pose", "motion"):
+            raise ValueError("mode must be 'pose' or 'motion'")
+        if moving_ct_path is not None and mode != "motion":
+            raise ValueError("moving_ct_path applies to motion fitting only")
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)
-        ct = sitk.ReadImage(str(ct_path), sitk.sitkFloat32)
-        reference = torch.tensor(sitk.GetArrayFromImage(ct), device=self.device)
-        mu = (reference + 1000).clamp_min(0) / self.hu_scale
+        ct, reference, mu, volume = self._load_ct(ct_path)
         direction = np.array(ct.GetDirection()).reshape(3, 3)
-        affine = np.eye(4)
-        affine[:3, :3] = direction @ np.diag(ct.GetSpacing())
-        affine[:3, 3] = ct.GetOrigin()
-        volume = Volume(
-            mu.cpu().numpy().transpose(2, 1, 0),
-            anatomical_from_IJK=geo.FrameTransform(affine),
-        )
-        with np.load(geometry_path) as geometry:
-            cameras = torch.tensor(
-                geometry["camera_to_world"], device=self.device, dtype=torch.float32
-            )
-            intrinsics = torch.tensor(
-                geometry["intrinsics"], device=self.device, dtype=torch.float32
-            )
+        cameras, intrinsics = self._load_geometry(geometry_path)
         projection_image = sitk.ReadImage(str(projections_path), sitk.sitkFloat32)
         target = torch.tensor(
             sitk.GetArrayFromImage(projection_image), device=self.device
         )
-        assert target.ndim == 3
+        if target.ndim != 3:
+            raise ValueError("projections must be a (views,rows,columns) stack")
         fitter = ProjectionFitter(
             mu, volume, intrinsics, target.shape[1:], step=self.step_mm
         )
@@ -104,65 +171,28 @@ class ProjectionFittingPipeline:
                 smoothness=self.smoothness,
             )
 
-        def save_ct(values, name, vector=False):
-            image = sitk.GetImageFromArray(values.cpu().numpy(), isVector=vector)
-            image.CopyInformation(ct)
-            sitk.WriteImage(image, str(output / name))
-
-        save_ct(reference, "ct_reference.mha")
+        self._save_image(reference, ct, output / "ct_reference.mha")
         report = {
             "mode": mode,
             "projection_mse": result.projection_losses,
             "objective": result.objective_losses,
-            "settings": vars(self),
+            "settings": self.model_dump(),
             "forward": "CUDA nearest",
             "camera_backward": "trilinear surrogate",
         }
-        with torch.no_grad():
-            if mode == "motion":
-                field = result.pull_displacement
-                inverse = invert_displacement(field, ct.GetSpacing(), direction)
-                moving = (
-                    warp_volume(mu[None, None], field, ct.GetSpacing(), direction)[0, 0]
-                    * self.hu_scale
-                    - 1000
+        if mode == "motion":
+            with torch.no_grad():
+                report["inverse_composition_rms_mm"] = self._save_motion_outputs(
+                    result, ct, mu, direction, output, moving_ct_path
                 )
-                save_ct(moving, "ct_deformed_fitted.mha")
-                save_ct(field, "pull_field_fitted.mha", vector=True)
-                save_ct(inverse, "reference_to_phase_field.mha", vector=True)
-                residual = compose_displacements(
-                    inverse, field, ct.GetSpacing(), direction
-                )
-                report["inverse_composition_rms_mm"] = (
-                    residual.square().sum(-1).mean().sqrt().item()
-                )
-                if moving_ct_path is not None:
-                    moving_image = sitk.ReadImage(str(moving_ct_path), sitk.sitkFloat32)
-                    assert moving_image.GetSize() == ct.GetSize()
-                    assert np.allclose(moving_image.GetSpacing(), ct.GetSpacing())
-                    assert np.allclose(moving_image.GetOrigin(), ct.GetOrigin())
-                    assert np.allclose(moving_image.GetDirection(), ct.GetDirection())
-                    moving = torch.tensor(
-                        sitk.GetArrayFromImage(moving_image), device=self.device
-                    )
-                    save_ct(moving, "ct_moving_target.mha")
-                registered = warp_volume(
-                    moving[None, None], inverse, ct.GetSpacing(), direction
-                )[0, 0]
-                name = (
-                    "ct_target_in_reference_space.mha"
-                    if moving_ct_path
-                    else "ct_fitted_roundtrip.mha"
-                )
-                save_ct(registered, name)
         for name, values in (
             ("target", target),
             ("initial", result.initial_projections),
             ("fitted", result.projections),
         ):
-            image = sitk.GetImageFromArray(values.cpu().numpy())
-            image.CopyInformation(projection_image)
-            sitk.WriteImage(image, str(output / f"projections_{name}.mha"))
+            self._save_image(
+                values, projection_image, output / f"projections_{name}.mha"
+            )
         np.savez(
             output / "geometry_fitted.npz",
             camera_to_world=result.camera_to_world.cpu().numpy(),

@@ -8,6 +8,12 @@
 #include "polychromatic_project_kernel.cu"
 #include "project_backward.cuh"
 
+static void check_cuda_float(const torch::Tensor& tensor, const char* name) {
+    TORCH_CHECK(tensor.is_cuda() && tensor.scalar_type() == torch::kFloat32 &&
+                tensor.is_contiguous(),
+                name, " must be contiguous CUDA float32");
+}
+
 class TextureProjector {
 public:
     explicit TextureProjector(torch::Tensor volume)
@@ -95,10 +101,11 @@ public:
 
 private:
     void check_tensor(const torch::Tensor& tensor) const {
-        TORCH_CHECK(tensor.device() == device_ && tensor.is_cuda() &&
-                    tensor.scalar_type() == torch::kFloat32 && tensor.is_contiguous(),
+        check_cuda_float(tensor, "tensor");
+        TORCH_CHECK(tensor.device() == device_,
                     "expected contiguous CUDA float32 on the texture's device");
-        TORCH_CHECK(!tensor.requires_grad(), "forward only: backward is not implemented");
+        TORCH_CHECK(!tensor.requires_grad(),
+                    "pass detached tensors to the texture; autograd is driven from Python");
     }
     void check_volume(const torch::Tensor& volume) const {
         check_tensor(volume);
@@ -116,12 +123,27 @@ std::vector<torch::Tensor> project_backward(
     torch::Tensor volume, torch::Tensor geometry, torch::Tensor upstream,
     float step, float distance, int threads, torch::Tensor spectrum,
     float t1, float t2, bool volume_gradient, bool pose_gradient) {
+    check_cuda_float(volume, "volume");
+    check_cuda_float(geometry, "geometry");
+    check_cuda_float(upstream, "upstream");
+    check_cuda_float(spectrum, "spectrum");
+    TORCH_CHECK(volume.dim() == 3, "volume must be a ZYX volume");
+    TORCH_CHECK(geometry.numel() == 33, "geometry must contain 33 floats");
+    TORCH_CHECK(upstream.dim() == 2, "upstream must have shape (height, width)");
+    TORCH_CHECK(spectrum.dim() == 2 && spectrum.size(0) == 3,
+                "spectrum must have shape (3, bins)");
+    TORCH_CHECK(step > 0 && distance > 0, "positive step and cutoff required");
+    TORCH_CHECK(threads > 0 && threads <= 32, "threads must be in [1, 32]");
     c10::cuda::CUDAGuard guard(volume.device());
-    auto grad_volume = torch::zeros(volume_gradient ? volume.sizes().vec() : std::vector<int64_t>{0}, volume.options());
-    auto grad_geometry = torch::zeros_like(geometry);
+    // Unrequested gradients stay empty so no full-size buffer is cleared.
+    auto empty = std::vector<int64_t>{0};
+    auto grad_volume = torch::zeros(
+        volume_gradient ? volume.sizes().vec() : empty, volume.options());
+    auto grad_geometry = torch::zeros(
+        pose_gradient ? geometry.sizes().vec() : empty, geometry.options());
     int height = upstream.size(0), width = upstream.size(1);
     dim3 block(threads, threads);
-    dim3 grid((width+threads-1)/threads, (height+threads-1)/threads);
+    dim3 grid((width + threads - 1) / threads, (height + threads - 1) / threads);
     project_backward_kernel<<<grid, block, 0, at::cuda::getCurrentCUDAStream()>>>(
         volume.data_ptr<float>(), geometry.data_ptr<float>(), upstream.data_ptr<float>(),
         volume_gradient ? grad_volume.data_ptr<float>() : nullptr,

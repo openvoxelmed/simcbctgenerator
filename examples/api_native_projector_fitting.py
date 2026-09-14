@@ -24,7 +24,7 @@ from api_differentiable_motion_example import load_images, prepare_model, save_i
 from api_differentiable_projector_example import attenuation, camera_geometry, fit
 from validate_projector_nearest import benchmark
 from simcbctgenerator.motion.field_operations import warp_volume
-from simcbctgenerator.projector import CameraPose, Volume, geo
+from simcbctgenerator.projector import CameraPose, Volume
 from simcbctgenerator.projector.torch_cuda import (
     CudaProjector,
     prepare_differentiable_geometry,
@@ -90,15 +90,7 @@ def main():
         args.spacing_mm,
     )
     reference = torch.tensor(sitk.GetArrayFromImage(ct), device="cuda")[None, None]
-    affine = np.eye(4)
-    affine[:3, :3] = np.array(ct.GetDirection()).reshape(3, 3) @ np.diag(
-        ct.GetSpacing()
-    )
-    affine[:3, 3] = ct.GetOrigin()
-    volume = Volume(
-        attenuation(reference)[0, 0].cpu().numpy().transpose(2, 1, 0),
-        anatomical_from_IJK=geo.FrameTransform(affine),
-    )
+    volume = Volume.from_sitk(ct, attenuation(reference)[0, 0].cpu().numpy())
     cameras, intrinsics = camera_geometry(ct, args.detector_size, "cuda")
     native = CudaProjector(
         attenuation(reference)[0, 0], step=args.step_mm, pose_gradient="trilinear"

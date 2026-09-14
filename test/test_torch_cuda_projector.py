@@ -9,7 +9,7 @@ import pytest
 import SimpleITK as sitk
 import torch
 
-from simcbctgenerator.projector import CBCT, Volume, geo
+from simcbctgenerator.projector import CBCT, Volume, attenuation_from_hu, geo
 from simcbctgenerator.projector.legacy import Projector as LegacyProjector
 from simcbctgenerator.projector.torch_cuda import CudaProjector, prepare_geometry
 
@@ -22,15 +22,8 @@ def scene():
         str(Path(__file__).parent / "test_data/thorax/ct.mha"), sitk.sitkFloat32
     )
     ct = sitk.Shrink(ct, [3, 3, 1])
-    mu = np.maximum((sitk.GetArrayFromImage(ct) + 1000) / 53220, 0)
-    affine = np.eye(4)
-    affine[:3, :3] = np.array(ct.GetDirection()).reshape(3, 3) @ np.diag(
-        ct.GetSpacing()
-    )
-    affine[:3, 3] = ct.GetOrigin()
-    volume = Volume(
-        mu.transpose(2, 1, 0), anatomical_from_IJK=geo.FrameTransform(affine)
-    )
+    mu = attenuation_from_hu(sitk.GetArrayFromImage(ct))
+    volume = Volume.from_sitk(ct, mu)
     centre = ct.TransformContinuousIndexToPhysicalPoint(
         [(n - 1) / 2 for n in ct.GetSize()]
     )

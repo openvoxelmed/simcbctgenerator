@@ -23,12 +23,18 @@ import SimpleITK as sitk
 import torch
 
 from api_differentiable_motion_example import load_images, prepare_model, save_image
-from simcbctgenerator.projector import CBCT, CameraPose, TorchProjector, geo
+from simcbctgenerator.projector import (
+    CBCT,
+    CameraPose,
+    TorchProjector,
+    attenuation_from_hu,
+    geo,
+)
 
 
 def attenuation(ct: torch.Tensor) -> torch.Tensor:
     """Match the existing monochromatic HU-to-mm^-1 conversion."""
-    return (ct + 1000).clamp_min(0) / 53220
+    return attenuation_from_hu(ct)
 
 
 def camera_geometry(ct: sitk.Image, detector_size: int, device: str):

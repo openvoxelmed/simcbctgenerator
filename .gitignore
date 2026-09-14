@@ -46,3 +46,6 @@ build/
 test_output_*/
 test_run_results*.log
 *.log
+
+# Example run artifacts
+examples/output/

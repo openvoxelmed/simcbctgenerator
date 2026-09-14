@@ -10,7 +10,13 @@ import torch
 
 from simcbctgenerator.api import ProjectionFittingPipeline
 from simcbctgenerator.motion.field_operations import warp_volume
-from simcbctgenerator.projector import CBCT, CameraPose, Volume, geo
+from simcbctgenerator.projector import (
+    CBCT,
+    CameraPose,
+    Volume,
+    attenuation_from_hu,
+    geo,
+)
 from simcbctgenerator.projector.fitting import ProjectionFitter
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -25,15 +31,9 @@ def scene(tmp_path_factory):
     ct = sitk.Shrink(ct, [6, 6, 2])
     sitk.WriteImage(ct, str(path / "ct.mha"))
     reference = torch.tensor(sitk.GetArrayFromImage(ct), device="cuda")
-    mu = (reference + 1000).clamp_min(0) / 53220
-    affine = np.eye(4)
+    mu = attenuation_from_hu(reference)
     direction = np.array(ct.GetDirection()).reshape(3, 3)
-    affine[:3, :3] = direction @ np.diag(ct.GetSpacing())
-    affine[:3, 3] = ct.GetOrigin()
-    volume = Volume(
-        mu.cpu().numpy().transpose(2, 1, 0),
-        anatomical_from_IJK=geo.FrameTransform(affine),
-    )
+    volume = Volume.from_sitk(ct, mu.cpu().numpy())
     centre = ct.TransformContinuousIndexToPhysicalPoint(
         [(n - 1) / 2 for n in ct.GetSize()]
     )
@@ -76,7 +76,7 @@ def scene(tmp_path_factory):
         sitk.WriteImage(moving_image, str(path / "moving.mha"))
         for name, values in (
             ("pose", mu),
-            ("motion", (moving + 1000).clamp_min(0) / 53220),
+            ("motion", attenuation_from_hu(moving)),
         ):
             projection = fitter.project(values, cameras)
             sitk.WriteImage(
