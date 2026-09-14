@@ -392,7 +392,12 @@ class CBCTSystemConfig(BaseModel):
                 raise ValueError(f"Missing [{name}] section in {ini_path}")
             return {key: parse_value(value) for key, value in parser.items(name)}
 
-        physics = PhysicsConfig(**section_dict("PhysicsConfig"))
+        physics_values = section_dict("PhysicsConfig")
+        # ConfigParser lowercases INI keys; restore case-sensitive model names
+        # such as mAs, T1 and T2 before validation.
+        physics_names = {name.lower(): name for name in PhysicsConfig.model_fields}
+        physics = PhysicsConfig(**{physics_names.get(key, key): value
+                                  for key, value in physics_values.items()})
         geometry = GeometryConfig(**section_dict("GeometryConfig"))
         reconstruction_volume = ReconstructionVolumeConfig(**section_dict("ReconstructionVolumeConfig"))
         return cls(

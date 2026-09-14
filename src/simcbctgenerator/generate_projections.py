@@ -30,6 +30,10 @@ import logging
 from simcbctgenerator.utils import log_time
 from typing import TypeAlias
 import cupy as cp
+import torch
+from simcbctgenerator.acquisition import (
+    BeamProfile, SharedAcquisition, ProjectionDomain, encode_counts, save_normalization,
+)
 
 FourDCTGenerator: TypeAlias = "FourDCTGenerator"
 
@@ -230,24 +234,6 @@ class DRRGenerator:
         )
 
     def _define_scatter(self):
-        # model beam profile
-        bp = self._build_beam_profile(self.system_config.geometry.detector_offset,
-                                self.system_config.geometry.detector_pixels_h,
-                                self.system_config.geometry.detector_pixels_w,
-                                self.system_config.pixel_size[0],
-                                std=self.system_config.bp_std,
-                                amplitude=self.system_config.bp_amplitude,
-                                floor=self.system_config.bp_floor,
-                                ds_edge1=self.system_config.bp_ds_edge1,
-                                ds_slope1=self.system_config.bp_ds_slope1,
-                                ds_Afloor=self.system_config.bp_ds_Afloor,
-                                ds_edge2=self.system_config.bp_ds_edge2,
-                                ds_slope2=self.system_config.bp_ds_slope2)
-
-        # model response correction
-        #f1: elekta  amplitude = 1.07, std=522
-        #varian: amplitude = 1.06, std=939
-
         #incident_count requires pixel size, photon flux and mAs
         # Use config photon_flux if specified, otherwise compute via spekpy
         if self.system_config.physics.photon_flux is not None:
@@ -255,65 +241,42 @@ class DRRGenerator:
         else:
             logger.info('Computing photon flux via spekpy...')
             flux = photon_flux(self.system_config)
-        self.incident_count = bp * self.system_config.physics.mAs * flux * self.system_config.pixel_size[0] * self.system_config.pixel_size[1] * self.system_config.physics.photon_gain
-        self.incident_count = np.maximum(self.incident_count, 1e-6)
+        self.acquisition = SharedAcquisition.from_system_config(self.system_config, photon_flux=flux)
+        self.incident_count = self.acquisition.incident().detach().numpy()
 
-    def _build_beam_profile(self, offset, pixels_h, pixels_w, pixel_size, std, amplitude, floor=0.0,
-                             ds_edge1=0.0, ds_slope1=0.0, ds_Afloor=0.0, ds_edge2=0.0, ds_slope2=0.0):
-        length = pixels_w * pixel_size
-        x = np.linspace(-length / 2, length / 2, pixels_w) + offset
-        if ds_slope1 != 0.0:
-            shape = double_sigmoid_profile(x, ds_Afloor, ds_edge1, ds_slope1, ds_edge2, ds_slope2)
-            profile = amplitude * shape
-        else:
-            profile = np.maximum(gaussian(x, amplitude, 0, std), floor)
-        return np.ones((pixels_h, pixels_w)) * profile[None, :]
+    def _build_beam_profile(self, offset, pixels_h, pixels_w, pixel_size, std, amplitude,
+                            floor=0.0, ds_edge1=0.0, ds_slope1=0.0, ds_Afloor=0.0,
+                            ds_edge2=0.0, ds_slope2=0.0):
+        beam = BeamProfile.legacy(
+            rows=pixels_h, columns=pixels_w, pixel_size_mm=pixel_size, offset_mm=offset,
+            std=std, amplitude=amplitude, floor=floor,
+            kind='double_sigmoid' if ds_slope1 != 0 else 'gaussian',
+            ds_edge1=ds_edge1, ds_slope1=ds_slope1, ds_Afloor=ds_Afloor,
+            ds_edge2=ds_edge2, ds_slope2=ds_slope2,
+        )
+        return beam().detach().numpy()
 
-    def add_noise_and_scatter(self, proj):
-        primary_transmission = np.exp(-proj)
+    def add_noise_and_scatter(self, proj, *, domain=ProjectionDomain.NORMALIZED_LOG,
+                              return_metadata=False):
+        """Shared acquisition physics; legacy log output remains the default.
 
-        # convert from relative intensity to primary count
-        primary_count = primary_transmission * self.incident_count
-
-        # Scatter: proportional to primary attenuation in attenuated regions.
-        # Disabled when no_scatter=True (produces scatter-free projections).
-        if not self.system_config.physics.no_scatter:
-            attenuated_primary = (primary_transmission < 0.5)
-            attenuated_vals = primary_count[attenuated_primary]
-            if attenuated_vals.size > 0:
-                min_attenuated_primary = np.percentile(attenuated_vals, 5)
-            else:
-                min_attenuated_primary = self.incident_count
-            scatter_count = self.system_config.physics.spr * min_attenuated_primary
-        else:
-            scatter_count = 0.0
-
-        # Total detected photons
-        total_count = primary_count + scatter_count
-
-        # Poisson noise — RTK formulation:
-        #   noisy = max(Poisson(total_count), 1);  noisy_proj = log(I0 / noisy)
-        # Disabled when no_noise=True (produces noise-free projections).
-        if not self.system_config.physics.no_noise:
-            raw = np.random.poisson(np.maximum(total_count, 0.0))
-            noisy_count = np.maximum(raw, 1).astype(float)  # floor: ≥1 photon (RTK-style)
-        else:
-            noisy_count = np.maximum(total_count, 1.0)  # same floor, no stochastic sampling
-
-        # Convert back to transmission (avoid division by zero)
-        transmission = np.divide(noisy_count, self.incident_count)
-
-        # Apply calibration if available
-        if self.calib is not None:
-            transmission *= self.calib
-
-        # Clamp transmission to valid range
-        transmission = np.clip(transmission*self.system_config.physics.saturation_factor, 1e-6, 1.0) #*2
-
-        # Convert to log attenuation
-        noisy_proj = -np.log(transmission)
-
-        return noisy_proj
+        Raw output retains counts before clipping. Request metadata when saving
+        normalized measurements for reconstruction. NumPy's RNG is retained for
+        compatibility with simulation seeds; sampling is not differentiated.
+        """
+        with torch.no_grad():
+            total = self.acquisition.mean_counts(torch.as_tensor(proj, dtype=torch.float64)).numpy()
+            counts = (np.random.poisson(np.maximum(total, 0)).astype(float)
+                      if not self.system_config.physics.no_noise else total)
+            normalization = self.acquisition.normalization(
+                calibration=1.0 if self.calib is None else self.calib,
+                saturation_factor=self.system_config.physics.saturation_factor,
+            )
+            output = encode_counts(torch.from_numpy(counts), domain=domain,
+                                   normalization=normalization).numpy()
+        if return_metadata:
+            return output, normalization
+        return output
 
     @log_time(logger)
     def generate_all_projections(
@@ -321,7 +284,8 @@ class DRRGenerator:
         patient,
         ct_generator: FourDCTGenerator = None,
         return_projections: bool = False,
-        save_individual: bool = True
+        save_individual: bool = True,
+        raw_counts_dir: Path | None = None,
     ):
         """Generate projections for all angles with optional motion.
 
@@ -332,8 +296,15 @@ class DRRGenerator:
             save_individual: If True, save individual projections to output_dir (for reconstruction)
 
         Returns:
-            SimpleITK image of projections if return_projections=True, otherwise None
+            SimpleITK image of normalized log projections if return_projections=True.
+            raw_counts_dir optionally retains unclipped detector counts from the same
+            noise draw. Saved directories contain explicit acquisition metadata.
         """
+        if raw_counts_dir is not None:
+            raw_counts_dir = Path(raw_counts_dir)
+            if raw_counts_dir.resolve().is_relative_to(self.output_dir.resolve()):
+                raise ValueError('raw counts must be outside the normalized-log directory')
+            raw_counts_dir.mkdir(parents=True, exist_ok=True)
         # Setup patient volume and projector
         self.convert_patient_volume(patient)
         self.set_projector(patient.iso_center)
@@ -359,7 +330,28 @@ class DRRGenerator:
 
             # Generate projection
             proj_log = self.create_projections(angle)
-            proj_log = self.add_noise_and_scatter(proj_log)
+            raw_counts, normalization = self.add_noise_and_scatter(
+                proj_log, domain=ProjectionDomain.RAW_COUNTS, return_metadata=True)
+            proj_log = encode_counts(torch.from_numpy(raw_counts),
+                domain=ProjectionDomain.NORMALIZED_LOG, normalization=normalization).numpy()
+            self.last_normalization = normalization
+            if raw_counts_dir is not None:
+                self.save_projections(raw_counts, raw_counts_dir, index=i)
+            if i == 0:
+                import json
+                for folder, domain in ((self.output_dir if save_individual else None, 'normalized_log'),
+                                       (raw_counts_dir, 'raw_counts')):
+                    if folder is not None:
+                        folder.mkdir(parents=True, exist_ok=True)
+                        save_normalization(folder / 'normalization.npz', normalization)
+                        torch.save(self.acquisition.state_dict(), folder / 'acquisition.pt')
+                        (folder / 'acquisition.json').write_text(json.dumps({
+                            'schema_version': 1, 'domain': domain,
+                            'normalization': 'normalization.npz',
+                            'model': 'legacy_percentile_v1',
+                            'model_state': 'acquisition.pt',
+                            'noise': 'none' if self.system_config.physics.no_noise else 'poisson',
+                        }, indent=2) + '\n')
 
 
             # Save or collect projections
@@ -375,9 +367,10 @@ class DRRGenerator:
         # Return as SimpleITK image if requested
         if return_projections:
             img = sitk.GetImageFromArray(np.array(projs))
-            img.SetSpacing((1, self.system_config.pixel_size[0], self.system_config.pixel_size[1]))
-            img.SetOrigin((1, -(self.system_config.geometry.detector_pixels_w-1)/2 * self.system_config.pixel_size[0],
-                            -(self.system_config.geometry.detector_pixels_h-1)/2 * self.system_config.pixel_size[1]))
+            img.SetMetaData("simcbct.domain", "normalized_log")
+            img.SetSpacing((*self.system_config.pixel_size, 1.0))
+            img.SetOrigin((-(self.system_config.geometry.detector_pixels_w-1)/2 * self.system_config.pixel_size[0],
+                           -(self.system_config.geometry.detector_pixels_h-1)/2 * self.system_config.pixel_size[1], 0.0))
             return img
 
         return None
