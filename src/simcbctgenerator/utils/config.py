@@ -605,6 +605,7 @@ class PatientConfig(BaseModel):
     priority: List[int]
     cm_mask: str|None = None
     use_totalsegmentator: bool = False  # Auto-generate export_structures using TotalSegmentator
+    ct_slice_spacing: float | None = None  # Interpolate CT and masks to this slice spacing (mm) before projection
     image_modality: ImagingModality
 
     @field_validator('image_modality', mode='before')

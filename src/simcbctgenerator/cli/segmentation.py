@@ -120,7 +120,7 @@ def main(patient_path: Path,
             sitk.WriteImage(results['label_mask'], str(segmentation_path / f"{patient.id}.nii.gz"))
 
             if store_real_cbct:
-                get_patient_loader(patient.config).save_real_cbct(patient, real_cbct_path)
+                get_patient_loader(patient.config).save_real_cbct(patient, real_cbct_path, spacing=recon.GetSpacing())
             if store_ct:
                 real_ct_path.mkdir(parents=True, exist_ok=True)
                 sitk.WriteImage(results['resampled_ct'], str(real_ct_path / f"{patient.id}.nii.gz"))
@@ -168,7 +168,8 @@ def pipeline():
     export_structures=args_dict['export_structures'],
     priority=args_dict['priority'],
     image_modality=args_dict['image_modality'],
-    use_totalsegmentator=args_dict['use_totalsegmentator']
+    use_totalsegmentator=args_dict['use_totalsegmentator'],
+    ct_slice_spacing=args_dict['ct_slice_spacing'],
     )
 
     method = args_dict['method']

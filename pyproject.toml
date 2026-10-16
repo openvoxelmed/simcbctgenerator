@@ -35,6 +35,7 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.9",
+    "ninja>=1.11",
     "cupy-cuda12x>=13.4.1",
     "dicomrttool>=2.2.1",
     "itk-rtk-cuda124>=2.7.0.post1",

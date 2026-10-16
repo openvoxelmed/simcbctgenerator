@@ -19,7 +19,8 @@
 """Module for generating Digitally Reconstructed Radiographs (DRRs) from CT volumes."""
 
 from pathlib import Path
-from simcbctgenerator.projector import CBCT, Projector, Volume, geo
+from simcbctgenerator.projector import CBCT, Volume, geo
+from simcbctgenerator.projector.torch_cuda import CudaProjector, prepare_geometry
 import SimpleITK as sitk
 from simcbctgenerator.utils.config import CBCTSystemConfig
 from simcbctgenerator.utils.math import expit
@@ -29,11 +30,8 @@ from tqdm import tqdm
 import logging
 from simcbctgenerator.utils import log_time
 from typing import TypeAlias
-import cupy as cp
 import torch
-from simcbctgenerator.acquisition import (
-    BeamProfile, SharedAcquisition, ProjectionDomain, encode_counts, save_normalization,
-)
+from simcbctgenerator.acquisition import SharedAcquisition
 
 FourDCTGenerator: TypeAlias = "FourDCTGenerator"
 
@@ -72,9 +70,8 @@ class DRRGenerator:
     def __init__(self, output_dir: Path, system_config: CBCTSystemConfig):
         self.system_config = system_config
         self.output_dir = output_dir
-        self.projector: Projector = None
+        self.projector: CudaProjector = None
         self.lps_from_ijk: geo.FrameTransform = None
-        self.calib = None
         self.delete_projections()
         self._define_scatter()
 
@@ -137,10 +134,8 @@ class DRRGenerator:
         detector_offset_y=initial_offset_y
         )
 
-        if self.projector is not None:
-            #free memory on gpu
-            self.projector.free()
-            self.projector = None
+        # Release the previous CUDA texture before allocating the next one
+        self.projector = None
 
         # Convert T1/T2 from HU to density units (same conversion as volume)
         T1_density = 0.0
@@ -150,15 +145,16 @@ class DRRGenerator:
             T1_density = mu_ref * (self.system_config.physics.T1 + 1000.0) / 10000.0
             T2_density = mu_ref * (self.system_config.physics.T2 + 1000.0) / 10000.0
 
-        self.projector = Projector(
-        volume=self.patient,
-        device=self.cbct,
-        threads=self.system_config.physics.threads,
-        spectral_data=self.spectral_data,
-        T1=T1_density,
-        T2=T2_density
+        sdd = self.cbct.source_to_detector_distance
+        self.projector = CudaProjector(
+            self.density,
+            max_ray_length_mm=float(np.sqrt(sdd**2 + self.cbct.detector_height**2 + self.cbct.detector_width**2)),
+            threads=self.system_config.physics.threads,
+            spectral_data=self.spectral_data,
+            T1=T1_density,
+            T2=T2_density,
         )
-        self.projector.initialize()
+        self.acquisition.to(self.density.device)
 
     def _drr_alpha(self, angle: float) -> float:
         """Map clinical gantry angle to DRR projector alpha.
@@ -177,6 +173,9 @@ class DRRGenerator:
 
         Args:
             angle: Gantry angle in degrees
+
+        Returns:
+            CUDA float32 line integrals (height, width)
         """
         alpha = self._drr_alpha(angle)
         # Get per-angle offsets by angle (not index) for proper XML geometry support
@@ -192,26 +191,23 @@ class DRRGenerator:
         else:
             self.cbct.move_to(beta=90, alpha=alpha)
 
-        img = self.projector().copy()
-
-        return img
+        camera = self.cbct.get_camera_projection()
+        geometry = prepare_geometry(self.patient, camera, device=self.density.device)
+        return self.projector.project(geometry, (camera.sensor_height, camera.sensor_width))
 
     def convert_patient_volume(self, patient, origin=None):
         spacing = patient.ct_image.GetSpacing()
-        volume = patient.ct_array.transpose(2, 1, 0) # x, y, z
-        #normalize between 0 and 1
-        # (mu*(HU+1000))/1000 = (HU+1000) *(mu/1000) = 0.0178/1000 * (1/0.0178)/(1/0.0178)
-        # density = (volume+1000)/53220
-        # HU -> density (linear attenuation in mm^-1)
+        # HU -> density (linear attenuation in mm^-1) as a ZYX CUDA tensor.
         # Uses spectral mu_ref_water when polychromatic, otherwise the
         # original fixed constant for ~120 kVp effective energy.
+        ct = torch.as_tensor(patient.ct_array, dtype=torch.float32, device="cuda")
         if self.spectral_data is not None:
             mu_ref = self.spectral_data.mu_ref_water          # cm^-1
-            density = mu_ref * (volume + 1000.0) / 10000.0    # mm^-1
+            density = mu_ref * (ct + 1000.0) / 10000.0        # mm^-1
         else:
-            density = (volume + 1000) / 53220                 # original
+            density = (ct + 1000) / 53220                     # original
 
-        density = np.maximum(density, 0.0)   # air / below-air -> 0
+        self.density = density.clamp_min(0.0).contiguous()    # air / below-air -> 0
 
         # Use the center of the volume as the "world" coordinates. The origin is the (0, 0, 0) index of the volume in the world frame.
         if self.lps_from_ijk is None:
@@ -227,9 +223,9 @@ class DRRGenerator:
 
             self.lps_from_ijk =geo.FrameTransform(transform)
 
-        # Create the volume object with segmentation
+        # The XYZ Volume only supplies shape and affine for the projection geometry
         self.patient = Volume(
-            data=np.ascontiguousarray(density),#volume,
+            data=patient.ct_array.transpose(2, 1, 0),
             anatomical_from_IJK=self.lps_from_ijk
         )
 
@@ -244,39 +240,15 @@ class DRRGenerator:
         self.acquisition = SharedAcquisition.from_system_config(self.system_config, photon_flux=flux)
         self.incident_count = self.acquisition.incident().detach().numpy()
 
-    def _build_beam_profile(self, offset, pixels_h, pixels_w, pixel_size, std, amplitude,
-                            floor=0.0, ds_edge1=0.0, ds_slope1=0.0, ds_Afloor=0.0,
-                            ds_edge2=0.0, ds_slope2=0.0):
-        beam = BeamProfile.legacy(
-            rows=pixels_h, columns=pixels_w, pixel_size_mm=pixel_size, offset_mm=offset,
-            std=std, amplitude=amplitude, floor=floor,
-            kind='double_sigmoid' if ds_slope1 != 0 else 'gaussian',
-            ds_edge1=ds_edge1, ds_slope1=ds_slope1, ds_Afloor=ds_Afloor,
-            ds_edge2=ds_edge2, ds_slope2=ds_slope2,
+    def add_noise_and_scatter(self, proj: torch.Tensor, *, generator: torch.Generator | None = None,
+                              scatter_gradient: bool = True, noise_gradient: bool = True) -> torch.Tensor:
+        """Differentiable uint16-valued detector frame; open beam reads saturation_factor * 65535."""
+        physics = self.system_config.physics
+        return self.acquisition.detector_values(
+            proj, saturation_factor=physics.saturation_factor,
+            noise=not physics.no_noise, generator=generator,
+            scatter_gradient=scatter_gradient, noise_gradient=noise_gradient,
         )
-        return beam().detach().numpy()
-
-    def add_noise_and_scatter(self, proj, *, domain=ProjectionDomain.NORMALIZED_LOG,
-                              return_metadata=False):
-        """Shared acquisition physics; legacy log output remains the default.
-
-        Raw output retains counts before clipping. Request metadata when saving
-        normalized measurements for reconstruction. NumPy's RNG is retained for
-        compatibility with simulation seeds; sampling is not differentiated.
-        """
-        with torch.no_grad():
-            total = self.acquisition.mean_counts(torch.as_tensor(proj, dtype=torch.float64)).numpy()
-            counts = (np.random.poisson(np.maximum(total, 0)).astype(float)
-                      if not self.system_config.physics.no_noise else total)
-            normalization = self.acquisition.normalization(
-                calibration=1.0 if self.calib is None else self.calib,
-                saturation_factor=self.system_config.physics.saturation_factor,
-            )
-            output = encode_counts(torch.from_numpy(counts), domain=domain,
-                                   normalization=normalization).numpy()
-        if return_metadata:
-            return output, normalization
-        return output
 
     @log_time(logger)
     def generate_all_projections(
@@ -285,7 +257,7 @@ class DRRGenerator:
         ct_generator: FourDCTGenerator = None,
         return_projections: bool = False,
         save_individual: bool = True,
-        raw_counts_dir: Path | None = None,
+        generator: torch.Generator | None = None,
     ):
         """Generate projections for all angles with optional motion.
 
@@ -294,17 +266,11 @@ class DRRGenerator:
             ct_generator: Optional FourDCTGenerator for dynamic motion. If None, static CT is used.
             return_projections: If True, return projections as SimpleITK image. If False, save to disk.
             save_individual: If True, save individual projections to output_dir (for reconstruction)
+            generator: Optional torch.Generator for reproducible Poisson noise
 
         Returns:
-            SimpleITK image of normalized log projections if return_projections=True.
-            raw_counts_dir optionally retains unclipped detector counts from the same
-            noise draw. Saved directories contain explicit acquisition metadata.
+            SimpleITK uint16 image of detector values if return_projections=True, otherwise None
         """
-        if raw_counts_dir is not None:
-            raw_counts_dir = Path(raw_counts_dir)
-            if raw_counts_dir.resolve().is_relative_to(self.output_dir.resolve()):
-                raise ValueError('raw counts must be outside the normalized-log directory')
-            raw_counts_dir.mkdir(parents=True, exist_ok=True)
         # Setup patient volume and projector
         self.convert_patient_volume(patient)
         self.set_projector(patient.iso_center)
@@ -323,42 +289,21 @@ class DRRGenerator:
         for i, angle in enumerate(pbar := tqdm(self.system_config.effective_angles, desc=desc)):
             # Update volume with deformed CT if motion is enabled
             if ct_generator is not None:
-                resampledVolumeGPUArray: cp.ndarray = ct_generator.generate_dynamic_4d_CT(i)
-                self.projector.update_volume_textures(volume=resampledVolumeGPUArray)
+                self.projector.update_volume(torch.from_dlpack(ct_generator.generate_dynamic_4d_CT(i)))
 
             pbar.set_description(f'{desc} - angle: {angle:.1f}°')
 
-            # Generate projection
-            proj_log = self.create_projections(angle)
-            raw_counts, normalization = self.add_noise_and_scatter(
-                proj_log, domain=ProjectionDomain.RAW_COUNTS, return_metadata=True)
-            proj_log = encode_counts(torch.from_numpy(raw_counts),
-                domain=ProjectionDomain.NORMALIZED_LOG, normalization=normalization).numpy()
-            self.last_normalization = normalization
-            if raw_counts_dir is not None:
-                self.save_projections(raw_counts, raw_counts_dir, index=i)
-            if i == 0:
-                import json
-                for folder, domain in ((self.output_dir if save_individual else None, 'normalized_log'),
-                                       (raw_counts_dir, 'raw_counts')):
-                    if folder is not None:
-                        folder.mkdir(parents=True, exist_ok=True)
-                        save_normalization(folder / 'normalization.npz', normalization)
-                        torch.save(self.acquisition.state_dict(), folder / 'acquisition.pt')
-                        (folder / 'acquisition.json').write_text(json.dumps({
-                            'schema_version': 1, 'domain': domain,
-                            'normalization': 'normalization.npz',
-                            'model': 'legacy_percentile_v1',
-                            'model_state': 'acquisition.pt',
-                            'noise': 'none' if self.system_config.physics.no_noise else 'poisson',
-                        }, indent=2) + '\n')
-
+            # Generate projection; RTK reads the uint16 frames with I0 = 65535
+            line_integrals = self.create_projections(angle)
+            with torch.no_grad():
+                frame = self.add_noise_and_scatter(line_integrals, generator=generator)
+            frame = frame.cpu().numpy().astype(np.uint16)
 
             # Save or collect projections
             if save_individual:
-                self.save_projections(proj_log, self.output_dir, index=i)
+                self.save_projections(frame, self.output_dir, index=i)
             if return_projections:
-                projs.append(proj_log)
+                projs.append(frame)
 
         # Cleanup motion generator if used
         if ct_generator is not None:
@@ -367,7 +312,6 @@ class DRRGenerator:
         # Return as SimpleITK image if requested
         if return_projections:
             img = sitk.GetImageFromArray(np.array(projs))
-            img.SetMetaData("simcbct.domain", "normalized_log")
             img.SetSpacing((*self.system_config.pixel_size, 1.0))
             img.SetOrigin((-(self.system_config.geometry.detector_pixels_w-1)/2 * self.system_config.pixel_size[0],
                            -(self.system_config.geometry.detector_pixels_h-1)/2 * self.system_config.pixel_size[1], 0.0))

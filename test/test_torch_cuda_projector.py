@@ -306,6 +306,61 @@ def test_inplace_ct_edit_requires_texture_update(scene):
     assert torch.isfinite(native.project(geometry, (32, 40))).all()
 
 
+def test_drr_generator_matches_legacy_projector():
+    from simcbctgenerator.generate_projections import DRRGenerator
+
+    ct = sitk.Shrink(
+        sitk.ReadImage(
+            str(Path(__file__).parent / "test_data/thorax/ct.mha"), sitk.sitkFloat32
+        ),
+        [3, 3, 1],
+    )
+    centre = ct.TransformContinuousIndexToPhysicalPoint(
+        [(n - 1) / 2 for n in ct.GetSize()]
+    )
+    patient = SimpleNamespace(
+        ct_image=ct, ct_array=sitk.GetArrayFromImage(ct), iso_center=np.array(centre)
+    )
+    g = DRRGenerator.__new__(DRRGenerator)
+    g.system_config = SimpleNamespace(
+        physics=SimpleNamespace(threads=16, T1=0.0, T2=0.0, filtration_material="al"),
+        effective_source_detector_distance=1536.0,
+        effective_source_origin_distance=1000.0,
+        pixel_size=(8.0, 8.0),
+        geometry=SimpleNamespace(
+            detector_pixels_h=32, detector_pixels_w=40, detector_offset=11.0
+        ),
+        has_xml_geometry=False,
+    )
+    g.acquisition = torch.nn.Module()
+    g.spectral_data = g.projector = g.lps_from_ijk = None
+    g.convert_patient_volume(patient)
+    g.set_projector(patient.iso_center)
+    # Torch and NumPy float32 division may round HU -> mu one ulp apart.
+    np.testing.assert_allclose(
+        g.density.cpu().numpy(),
+        np.maximum((patient.ct_array + 1000) / 53220, 0.0),
+        rtol=1e-6,
+        atol=0,
+    )
+    reference = Volume(
+        data=g.density.cpu().numpy().transpose(2, 1, 0),
+        anatomical_from_IJK=g.lps_from_ijk,
+    )
+    with LegacyProjector(reference, device=g.cbct, threads=16) as legacy:
+        for angle in (0.0, 73.0, 181.0):
+            actual = g.create_projections(angle)
+            assert actual.is_cuda
+            np.testing.assert_array_equal(actual.cpu().numpy(), legacy.project())
+        # 4D motion hands the generator a CuPy volume for every view.
+        moved = cp.from_dlpack(g.density.flip(0).contiguous())
+        g.projector.update_volume(torch.from_dlpack(moved))
+        legacy.update_volume_textures(moved)
+        np.testing.assert_array_equal(
+            g.create_projections(90.0).cpu().numpy(), legacy.project()
+        )
+
+
 def test_inference_mode_forward(scene):
     volume, tensor, device = scene
     with torch.inference_mode():

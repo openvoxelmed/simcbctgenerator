@@ -1,22 +1,16 @@
-"""Shared differentiable intensity acquisition, with explicit measurement domains.
+"""Shared differentiable intensity acquisition, stored as uint16 detector values.
 
 Matches the simulator's empirical fluence and percentile-scatter model. This
 is not a spatially varying spectral bowtie model. Spectral projection, when
 used, supplies the effective line integral upstream of this module.
 """
 
-from dataclasses import dataclass
-from enum import Enum
 import math
 
 import torch
 from torch import nn
 
-
-class ProjectionDomain(str, Enum):
-    RAW_COUNTS = "raw_counts"
-    NORMALIZED_TRANSMISSION = "normalized_transmission"
-    NORMALIZED_LOG = "normalized_log"
+UINT16_CEILING = 65535
 
 
 def _tensor(value):
@@ -35,88 +29,37 @@ def _positive(value, name):
     return value
 
 
-@dataclass(frozen=True)
-class Normalization:
-    """Acquisition-time constants; never replace these with fitted fluence.
-
-    Arrays may be scalars, detector maps or stacks broadcastable to measurements.
-    Both the photon floor and transmission clipping censor the exported data.
-    """
-
-    incident_counts: torch.Tensor
-    factor: torch.Tensor
-    count_floor: float = 1.0
-    transmission_min: float = 1e-6
-    transmission_max: float = 1.0
-
-    def __post_init__(self):
-        for key in ("incident_counts", "factor"):
-            object.__setattr__(
-                self, key, _positive(getattr(self, key), key).detach().clone()
-            )
-        if not (
-            math.isfinite(self.count_floor)
-            and self.count_floor >= 0
-            and 0 < self.transmission_min < self.transmission_max
-            and math.isfinite(self.transmission_max)
-        ):
-            raise ValueError("invalid floor/clipping bounds")
-
-    def state_dict(self):
-        return {
-            k: v.detach().cpu() if torch.is_tensor(v) else v
-            for k, v in vars(self).items()
-        }
-
-
-def encode_counts(counts, *, domain, normalization=None):
-    """Export counts. Raw output is before photon floor, normalization or clipping."""
-    domain = ProjectionDomain(domain)
+def to_uint16(counts, photons_per_unit):
+    """Round and clip counts to uint16 detector units with straight-through gradients."""
     counts = _tensor(counts)
-    if domain == ProjectionDomain.RAW_COUNTS:
-        return counts
-    if normalization is None:
-        raise ValueError("normalized output requires acquisition-time normalization")
-    n = normalization
-    transmission = (
-        counts.clamp_min(n.count_floor)
-        / n.incident_counts.to(counts)
-        * n.factor.to(counts)
-    ).clamp(n.transmission_min, n.transmission_max)
-    return (
-        -transmission.log()
-        if domain == ProjectionDomain.NORMALIZED_LOG
-        else transmission
-    )
+    values = counts / _positive(photons_per_unit, "photons_per_unit").to(counts)
+    values = values + (values.round() - values).detach()
+    return values.clamp(0, UINT16_CEILING)
 
 
-def decode_counts(values, *, domain, normalization=None):
-    """Return (detector counts, valid mask). Censored pixels get zero placeholders.
-
-    Decoding is a preprocessing operation with fixed acquisition-time metadata.
-    Poisson/Gaussian likelihoods subsequently consume counts. There is no second
-    inverse beam-profile correction on normalized projections.
-    """
-    domain = ProjectionDomain(domain)
+def from_uint16(values, photons_per_unit):
+    """Return (counts, valid); 0 is photon-starved and 65535 is censored."""
     values = _tensor(values).detach()
-    if domain == ProjectionDomain.RAW_COUNTS:
-        valid = torch.isfinite(values)
-        return torch.where(valid, values, 0), valid
-    if normalization is None:
-        raise ValueError("decoding normalized data requires its original normalization")
-    n = normalization
-    t = (-values).exp() if domain == ProjectionDomain.NORMALIZED_LOG else values
-    counts = t * n.incident_counts.to(t) / n.factor.to(t)
-    # Allow roundoff at exported boundaries; do not treat clipped endpoints as data.
-    eps = 8 * torch.finfo(t.dtype).eps
-    valid = (
-        torch.isfinite(values)
-        & torch.isfinite(counts)
-        & (t > n.transmission_min * (1 + eps))
-        & (t < n.transmission_max * (1 - eps))
-        & (counts > n.count_floor * (1 + eps))
-    )
-    return torch.where(valid, counts, 0), valid
+    scale = _positive(photons_per_unit, "photons_per_unit").detach().to(values)
+    valid = torch.isfinite(values) & (values > 0) & (values < UINT16_CEILING)
+    return values * scale, valid
+
+
+def line_integrals_from_uint16(values):
+    """RTK's uint16 conversion: -log(max(values, 1) / 65535)."""
+    return -torch.log(_tensor(values).clamp_min(1) / UINT16_CEILING)
+
+
+def sample_poisson(mean, *, noise_gradient=True, generator=None):
+    """Poisson draw of mean; noise_gradient=False freezes the noise realization."""
+    fixed = mean.detach()
+    sample = torch.poisson(fixed.clamp_min(0), generator=generator)
+    # Straight-through gradient: the value is the sample, the gradient that of the mean.
+    slope = 1.0
+    if noise_gradient:
+        # Poisson noise scales with sqrt(mean): d(noise)/d(mean) = noise / (2 * mean).
+        slope = 1 + (sample - fixed) / (2 * fixed.clamp_min(torch.finfo(fixed.dtype).tiny))
+    return sample + (mean - fixed) * slope
 
 
 class BeamProfile(nn.Module):
@@ -196,6 +139,26 @@ class BeamProfile(nn.Module):
         )
         return cls(x, rows, **parameters)
 
+    @classmethod
+    def from_system_config(cls, config):
+        """Build the legacy detector profile from a CBCTSystemConfig."""
+        g = config.geometry
+        return cls.legacy(
+            rows=g.detector_pixels_h,
+            columns=g.detector_pixels_w,
+            pixel_size_mm=config.pixel_size[0],
+            offset_mm=g.detector_offset,
+            amplitude=config.bp_amplitude,
+            std=config.bp_std,
+            floor=config.bp_floor,
+            kind="double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
+            ds_Afloor=config.bp_ds_Afloor,
+            ds_edge1=config.bp_ds_edge1,
+            ds_slope1=config.bp_ds_slope1,
+            ds_edge2=config.bp_ds_edge2,
+            ds_slope2=config.bp_ds_slope2,
+        )
+
     def forward(self):
         if self.kind == "gaussian":
             profile = torch.maximum(
@@ -231,7 +194,7 @@ class SharedAcquisition(nn.Module):
     Percentile selection is per view, with the exact legacy fallback to I0 when
     no transmission is below 0.5. The threshold and quantile are only piecewise
     differentiable; this preserves the existing simulator, not a smooth surrogate.
-    Random sampling is separate from differentiable means and likelihoods.
+    Scatter and noise gradients are switchable per call; uint16 rounding is straight-through.
     """
 
     def __init__(
@@ -265,7 +228,7 @@ class SharedAcquisition(nn.Module):
     def incident(self):
         return (self.log_fluence.exp() * self.beam()).clamp_min(1e-6)
 
-    def components(self, line_integrals):
+    def components(self, line_integrals, *, scatter_gradient=True):
         if line_integrals.ndim != 2 or tuple(line_integrals.shape) != tuple(
             self.incident().shape
         ):
@@ -279,31 +242,60 @@ class SharedAcquisition(nn.Module):
                 torch.quantile(attenuated, 0.05) if attenuated.numel() else incident
             )
             scatter = self.log_spr.exp() * baseline
+            if not scatter_gradient:
+                scatter = scatter.detach()
         else:
             scatter = torch.zeros_like(incident)
         return incident, primary, torch.broadcast_to(scatter, primary.shape)
 
-    def mean_counts(self, line_integrals):
-        _, primary, scatter = self.components(line_integrals)
+    def mean_counts(self, line_integrals, *, scatter_gradient=True):
+        _, primary, scatter = self.components(
+            line_integrals, scatter_gradient=scatter_gradient
+        )
         return primary + scatter
 
-    def normalization(self, *, calibration=1.0, saturation_factor=1.0):
-        factor = _positive(calibration, "calibration") * _positive(
-            saturation_factor, "saturation_factor"
+    def photons_per_unit(self, saturation_factor=1.0):
+        """Photons per detector unit, placing open beam at saturation_factor * 65535."""
+        saturation = _positive(saturation_factor, "saturation_factor")
+        return self.incident() / (saturation.to(self.incident()) * UINT16_CEILING)
+
+    def sample_counts(
+        self,
+        line_integrals,
+        *,
+        noise=True,
+        noise_gradient=True,
+        scatter_gradient=True,
+        generator=None,
+    ):
+        """Poisson counts; the switches choose whether scatter and noise carry gradients."""
+        mean = self.mean_counts(line_integrals, scatter_gradient=scatter_gradient)
+        if not noise:
+            return mean
+        return sample_poisson(mean, noise_gradient=noise_gradient, generator=generator)
+
+    def detector_values(
+        self,
+        line_integrals,
+        *,
+        saturation_factor=1.0,
+        noise=True,
+        noise_gradient=True,
+        scatter_gradient=True,
+        generator=None,
+    ):
+        """Differentiable uint16-valued detector frame for one view."""
+        counts = self.sample_counts(
+            line_integrals,
+            noise=noise,
+            noise_gradient=noise_gradient,
+            scatter_gradient=scatter_gradient,
+            generator=generator,
         )
-        return Normalization(self.incident(), factor)
+        return to_uint16(counts, self.photons_per_unit(saturation_factor))
 
-    def predict(self, line_integrals, *, domain, normalization=None):
-        return encode_counts(
-            self.mean_counts(line_integrals), domain=domain, normalization=normalization
-        )
-
-    @torch.no_grad()
-    def sample_poisson(self, line_integrals, *, generator=None):
-        return torch.poisson(self.mean_counts(line_integrals), generator=generator)
-
-    def nll(self, line_integrals, counts, *, likelihood="poisson"):
-        mean = self.mean_counts(line_integrals).clamp_min(
+    def nll(self, line_integrals, counts, *, likelihood="poisson", scatter_gradient=True):
+        mean = self.mean_counts(line_integrals, scatter_gradient=scatter_gradient).clamp_min(
             torch.finfo(line_integrals.dtype).tiny
         )
         if likelihood == "poisson":
@@ -349,22 +341,7 @@ class SharedAcquisition(nn.Module):
 
     @classmethod
     def from_system_config(cls, config, *, photon_flux):
-        p, g = config.physics, config.geometry
-        beam = BeamProfile.legacy(
-            rows=g.detector_pixels_h,
-            columns=g.detector_pixels_w,
-            pixel_size_mm=config.pixel_size[0],
-            offset_mm=g.detector_offset,
-            amplitude=config.bp_amplitude,
-            std=config.bp_std,
-            floor=config.bp_floor,
-            kind="double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
-            ds_Afloor=config.bp_ds_Afloor,
-            ds_edge1=config.bp_ds_edge1,
-            ds_slope1=config.bp_ds_slope1,
-            ds_edge2=config.bp_ds_edge2,
-            ds_slope2=config.bp_ds_slope2,
-        )
+        p = config.physics
         fluence = (
             p.mAs
             * photon_flux
@@ -372,42 +349,24 @@ class SharedAcquisition(nn.Module):
             * config.pixel_size[1]
             * p.photon_gain
         )
-        return cls(beam, fluence, spr=p.spr, scatter_enabled=not p.no_scatter)
-
-
-def save_normalization(path, normalization):
-    """Portable, pickle-free acquisition-time metadata."""
-    import numpy as np
-
-    state = normalization.state_dict()
-    np.savez_compressed(
-        path, **{k: v.numpy() if torch.is_tensor(v) else v for k, v in state.items()}
-    )
-
-
-def load_normalization(path):
-    import numpy as np
-
-    with np.load(path, allow_pickle=False) as data:
-        return Normalization(
-            torch.from_numpy(data["incident_counts"].copy()),
-            torch.from_numpy(data["factor"].copy()),
-            count_floor=float(data["count_floor"]),
-            transmission_min=float(data["transmission_min"]),
-            transmission_max=float(data["transmission_max"]),
+        return cls(
+            BeamProfile.from_system_config(config),
+            fluence,
+            spr=p.spr,
+            scatter_enabled=not p.no_scatter,
         )
 
 
 def corrected_line_integrals(
-    values, *, domain, incident_counts, scatter_counts, normalization=None
+    values, *, photons_per_unit, incident_counts, scatter_counts
 ):
-    """Explicit pre-correction: -log((counts - scatter) / incident).
+    """Explicit pre-correction of uint16 values: -log((counts - scatter) / incident).
 
     Scatter must be estimated externally (e.g. from a current volume). Return
     a valid-pixel mask as well; zero placeholders are not valid FDK samples.
     No upper transmission clipping is applied, so noisy air rays may be negative.
     """
-    counts, valid = decode_counts(values, domain=domain, normalization=normalization)
+    counts, valid = from_uint16(values, photons_per_unit)
     incident = _positive(incident_counts, "incident_counts").to(counts)
     scatter = _tensor(scatter_counts).to(counts)
     if not torch.isfinite(scatter).all() or (scatter < 0).any():

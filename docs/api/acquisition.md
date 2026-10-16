@@ -1,11 +1,10 @@
 # Shared beam, scatter and noise model
 
-Simulation and reconstruction now share `simcbctgenerator.acquisition` for the
-intensity acquisition chain. The default simulator output is still normalized
-log projections. The new reconstruction adapter is
-`simcbct_recon.SimulatorAcquisitionLikelihood`.
+Simulation and fitting share `simcbctgenerator.acquisition` for the intensity
+acquisition chain. Projections are stored as **uint16 detector values**, like
+real scanner frames.
 
-## What is shared
+## Forward model
 
 For each view, `SharedAcquisition` computes:
 
@@ -13,59 +12,84 @@ For each view, `SharedAcquisition` computes:
 I0 = beam_profile * mAs * photon_flux * pixel_area * photon_gain
 primary = I0 * exp(-line_integrals)
 scatter = SPR * percentile(primary[exp(-line_integrals) < 0.5], 5)
-expected_counts = primary + scatter
+counts = Poisson(primary + scatter)                   # optional noise
+photons_per_unit = I0 / (saturation_factor * 65535)
+values = clip(round(counts / photons_per_unit), 0, 65535)
 ```
 
 If the attenuated set is empty, the legacy fallback is `scatter = SPR * I0`.
 The beam is the existing Gaussian with an optional floor, or the normalized
 double-sigmoid profile. `BeamProfile.legacy()` preserves the simulator's inclusive
-edge-to-edge detector coordinates and lateral offset. Explicit `x_mm` can instead
-specify physical pixel-center coordinates. Optional binning averages the native
-profile, rather than evaluating it only at coarse pixel centers.
+edge-to-edge detector coordinates and lateral offset; `BeamProfile.from_system_config()`
+builds it from a `CBCTSystemConfig`.
 
 This is the simulator's empirical scatter heuristic, not Monte Carlo scatter
 transport. Its threshold and percentile are piecewise differentiable; crossing
-selection/order boundaries is not smooth. The implementation deliberately retains
-the existing forward behavior rather than substituting a different scatter law.
+selection/order boundaries is not smooth. This module does not add spatially
+varying spectral bowtie hardening. Existing polychromatic projection remains
+upstream and supplies effective line integrals.
 
-The model predicts means and Poisson or Gaussian likelihoods differentiably.
-Random Poisson draws are separate and not differentiated. Gaussian variance is
-`gain * mean + readout_std**2`; its log-variance normalization is retained.
+## Detector values
 
-This module does not add spatially varying spectral bowtie hardening. Existing
-polychromatic projection remains upstream and supplies effective line integrals.
-The fluence profile must not be mistaken for a full spectral filter model.
-
-## Measurement domains and inversion
-
-Callers must choose one of:
-
-- `raw_counts`: detector values before this pipeline's normalization, photon
-  floor and clipping. Simulator values are photon counts. Real detector values
-  need appropriate gain/offset calibration before a Poisson interpretation.
-- `normalized_transmission`: exported transmission after calibration and clipping.
-- `normalized_log`: negative logarithm of that exported transmission.
-
-The existing simulator output chain is:
+Open beam reads `saturation_factor * 65535`, so every ray transmitting more than
+`1 / saturation_factor` is pinned at the uint16 ceiling, as on a real detector.
+RTK's `ProjectionsReader` converts uint16 frames with its default `I0 = 65535`:
 
 ```
-counts = Poisson(expected_counts)       # optional noise
-transmission = max(counts, 1) / I0
-transmission *= calibration * saturation_factor
-transmission = clip(transmission, 1e-6, 1)
-output = -log(transmission)
+line_integrals = -log(max(values, 1) / 65535)       # line_integrals_from_uint16()
 ```
 
-`Normalization` records the **acquisition-time** I0 map, calibration/saturation
-factor and clipping bounds. `decode_counts()` uses these fixed values; changing a
-model parameter during fitting must never change the decoded measurements.
-Clipped endpoints, photon-floor samples and nonfinite values are masked. Their
-returned zeros are placeholders, not valid observations. Metadata can be saved
-and loaded as pickle-free NPZ using `save_normalization`/`load_normalization`.
+`DRRGenerator.generate_all_projections` writes one uint16 `NNNN.mhd` per view,
+which the reconstruction reads directly, and returns the same frames as a uint16
+stack. No metadata files are written; everything needed to convert values back
+to photons follows from the system configuration.
 
-The simulator has already divided its normalized projections by the beam profile.
-Without scatter/noise/additional calibration, the profile cancels. Applying another
-inverse beam factor directly to those log projections would double-correct them.
+`from_uint16(values, photons_per_unit)` returns counts and a validity mask.
+Zero is photon-starved and 65535 is censored: the true intensity is at or above
+the ceiling. Censored values are kept as lower bounds, not zeroed; zeroing them
+puts a step at every air/object boundary that the ramp filter rings on. For real
+frames, use `photons_per_unit=1` with the flood-field I0.
+
+## Differentiability
+
+`DRRGenerator.add_noise_and_scatter` calls `SharedAcquisition.detector_values`
+and is differentiable with respect to the line integrals and the unfrozen
+beam/scatter parameters. Two switches choose which parts carry gradients; forward
+values never depend on them:
+
+- `scatter_gradient=False` treats scatter as a constant offset: no gradient flows
+  through the percentile baseline or `log_spr`.
+- `noise_gradient=False` freezes the Poisson noise realization, so gradients are
+  those of the expected counts. This is exact for fixed-noise augmentation, but
+  as an estimate of the gradient of the expected loss it is biased by about 1/λ.
+- `noise_gradient=True` (default) also differentiates the √λ noise scale, which
+  reduces that bias to about 1/λ².
+
+Relative gradient bias for a squared error in the line-integral domain:
+
+| expected photons λ | `noise_gradient=False` | `noise_gradient=True` |
+|---|---|---|
+| 20 | −56 % | −1.7 % |
+| 150 | −3.1 % | −0.01 % |
+| 3 000 | −0.14 % | 0.00 % |
+
+Below about 10 photons neither estimate is reliable. uint16 rounding is
+straight-through, and censored pixels have zero gradient. Pass a `torch.Generator`
+for reproducible noise. To fit measured projections, prefer `nll()` of the measured
+counts: its gradient is exact and needs no sampled noise.
+
+```python
+import torch
+from simcbctgenerator.acquisition import line_integrals_from_uint16
+
+line_integrals.requires_grad_()
+values = drr.add_noise_and_scatter(
+    line_integrals, generator=torch.Generator(device="cuda").manual_seed(0),
+    scatter_gradient=False, noise_gradient=True,
+)
+loss = (line_integrals_from_uint16(values) - target).square().mean()
+loss.backward()
+```
 
 Explicit intensity pre-correction is available when scatter is known or estimated:
 
@@ -73,82 +97,22 @@ Explicit intensity pre-correction is available when scatter is known or estimate
 from simcbctgenerator.acquisition import corrected_line_integrals
 
 line_integrals, valid = corrected_line_integrals(
-    measured, domain="raw_counts",
+    values, photons_per_unit=scale,
     incident_counts=incident_map, scatter_counts=estimated_scatter,
 )
 ```
 
-This subtracts scatter **before** dividing by I0 and taking the logarithm. It
-preserves negative log values from noisy transmission above one. Nonpositive
-corrected primary and censored inputs are invalid; do not feed their placeholders
-blindly into FDK. Count-domain iterative reconstruction avoids explicit subtraction
-and evaluates the likelihood of primary plus scatter instead.
+This subtracts scatter **before** dividing by I0 and taking the logarithm.
+Nonpositive corrected primary and censored inputs are invalid; do not feed their
+placeholders blindly into FDK.
 
-## Simulator export
+## Fitting parameters
 
-```python
-from pathlib import Path
-
-logs = generator.generate_all_projections(
-    patient, ct_generator=motion_generator, return_projections=True,
-    raw_counts_dir=Path("scan_raw_counts"),
-)
-```
-
-The normal projection directory retains its log projections. The separate raw
-folder receives counts from the **same noise draw**, not a second simulation.
-Saved directories contain `acquisition.json` with an explicit domain,
-`normalization.npz`, and `acquisition.pt` with the shared model state. The raw folder
-must be outside the normal projection folder (which the legacy generator clears
-when it is reinitialized). Model state can be restored using
-`SharedAcquisition.from_state_dict(torch.load(path, weights_only=True))`.
-
-For single views, `add_noise_and_scatter(..., domain="raw_counts",
-return_metadata=True)` returns counts and normalization. Default behavior remains
-log output. For in-memory stacks, the image records `simcbct.domain`, and the
-generator exposes `last_normalization`. Returned stack spacing/origin now correctly
-follow SimpleITK `(detector_x, detector_y, view)` axes.
-
-## Reconstruction
-
-```python
-import torch
-from simcbctgenerator.acquisition import SharedAcquisition, load_normalization
-from simcbct_recon import (
-    SimulatorAcquisitionLikelihood, prepare_measurements, reconstruct,
-)
-
-shared = SharedAcquisition.from_state_dict(
-    torch.load("scan_logs/acquisition.pt", map_location="cpu", weights_only=True)
-).to(initial_volume)
-counts, weights = prepare_measurements(
-    measured_logs, domain="normalized_log",
-    normalization=load_normalization("scan_logs/normalization.npz"),
-)
-likelihood = SimulatorAcquisitionLikelihood(shared, likelihood="poisson")
-result = reconstruct(
-    motion_operator, counts, initial_volume,
-    acquisition_model=likelihood, weights=weights,
-)
-```
-
-For raw counts use `domain="raw_counts"` and omit normalization. Existing caller
-weights may be combined with the validity mask. All-censored input is rejected.
-For learning parameters, explicitly choose names with
-`shared.fit_parameters(["beam.log_amplitude", "beam.log_std", "log_spr"])`, then
-use `fit_acquisition()` at fixed volume before volume updates. Noise parameters
-are `log_gain` and `log_readout`; fit them only with a Gaussian likelihood.
-The constructor freezes parameters by default. Priors and independent calibration
-are needed to distinguish fluence, scatter and attenuation; free joint fitting
-alone does not establish correct image intensities.
-
-For real A002, the input domain is extracted detector values before our logarithm.
-The simulator's saturation multiplier is not applied to these measurements. A
-shared Gaussian/percentile model is fitted empirically, initialized from an Elekta
-profile. Matching simulator code does not establish that the preset describes
-all corrections already applied by the real scanner. Averaged detector values
-use a Gaussian likelihood; averaging photon counts is not itself Poisson counting.
-
-Validation includes legacy NumPy agreement, raw/log reconstruction equivalence,
-explicit inverse correction, censored-sample handling, seeded export consistency,
-profile binning, checkpoint restoration, gradient checks and GPU regression.
+`nll()` evaluates Poisson or Gaussian likelihoods of counts from `from_uint16` and
+accepts `scatter_gradient` as well.
+Gaussian variance is `gain * mean + readout_std**2`. Choose fitted parameters
+explicitly with `shared.fit_parameters(["beam.log_amplitude", "beam.log_std", "log_spr"])`;
+the constructor freezes all parameters by default. Noise parameters are `log_gain`
+and `log_readout`; fit them only with a Gaussian likelihood. Priors and independent
+calibration are needed to distinguish fluence, scatter and attenuation; free joint
+fitting alone does not establish correct image intensities.

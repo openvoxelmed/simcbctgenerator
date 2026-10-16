@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -5,13 +6,13 @@ import pytest
 import torch
 
 from simcbctgenerator.acquisition import (
+    UINT16_CEILING,
     BeamProfile,
     SharedAcquisition,
-    Normalization,
-    encode_counts,
-    decode_counts,
-    save_normalization,
-    load_normalization,
+    from_uint16,
+    line_integrals_from_uint16,
+    sample_poisson,
+    to_uint16,
 )
 
 
@@ -68,50 +69,95 @@ def test_scatter_matches_legacy_numpy(attenuated):
     )
 
 
-def test_beam_cancels_in_normalized_scatter_free_projection():
+def test_uint16_matches_legacy_saturation_clip():
     m = model(spr=0)
-    p = torch.linspace(0.2, 4, 21, dtype=torch.float64).reshape(3, 7)
-    normalized = m.predict(p, domain="normalized_log", normalization=m.normalization())
-    torch.testing.assert_close(normalized, p)
-    assert not torch.allclose(m.mean_counts(p), m.log_fluence.exp() * (-p).exp())
+    i0 = m.incident()
+    counts = i0 * torch.logspace(-2.5, 0.3, 21, dtype=torch.float64).reshape(3, 7)
+    legacy = -torch.log((counts.clamp_min(1) / i0 * 2.0).clamp(1e-6, 1))
+    values = to_uint16(counts, m.photons_per_unit(2.0))
+    torch.testing.assert_close(line_integrals_from_uint16(values), legacy, rtol=0, atol=2e-3)
+    censored = counts * 2.0 >= i0
+    assert censored.any() and (values[censored] == UINT16_CEILING).all()
 
 
-@pytest.mark.parametrize("domain", ["normalized_log", "normalized_transmission"])
-def test_normalization_roundtrip_and_no_double_correction(domain, tmp_path):
-    m = model()
-    norm = m.normalization(
-        calibration=torch.linspace(0.7, 0.9, 7)[None], saturation_factor=1.3
-    )
-    counts = m.incident() * 0.2
-    encoded = encode_counts(counts, domain=domain, normalization=norm)
-    save_normalization(tmp_path / "normalization.npz", norm)
-    restored = load_normalization(tmp_path / "normalization.npz")
-    # Changing the model being fitted must never change decoding the measurements.
-    with torch.no_grad():
-        m.beam.log_amplitude.add_(0.5)
-    decoded, valid = decode_counts(encoded, domain=domain, normalization=restored)
-    assert valid.all()
-    torch.testing.assert_close(decoded, counts)
-    with pytest.raises(ValueError, match="original normalization"):
-        decode_counts(encoded, domain=domain)
+def test_from_uint16_keeps_values_and_masks_starved_and_censored():
+    values = torch.tensor([0.0, 1.0, 20.0, 65535.0], dtype=torch.float64)
+    counts, valid = from_uint16(values, 3.0)
+    assert valid.tolist() == [False, True, True, False]
+    torch.testing.assert_close(counts, values * 3)
 
 
-def test_clipping_flooring_and_invalid_data_are_masked():
-    n = Normalization(
-        torch.tensor(1000.0, dtype=torch.float64),
-        torch.tensor(2.0, dtype=torch.float64),
+def test_detector_values_noise_gradient_switch():
+    m = model(0.3)
+    p = torch.linspace(1.0, 4.0, 21, dtype=torch.float64).reshape(3, 7).requires_grad_()
+    mean, scale = m.mean_counts(p), m.photons_per_unit(2.0)
+    fixed = mean.detach()
+    noise = torch.poisson(fixed, generator=torch.Generator().manual_seed(0)) - fixed
+    frozen = torch.autograd.grad((mean / scale).sum(), p, retain_graph=True)[0]
+    aware = torch.autograd.grad((mean * (1 + noise / (2 * fixed)) / scale).sum(), p)[0]
+    for sampled, noise_gradient, expected in (
+        (False, True, frozen), (True, False, frozen), (True, True, aware)
+    ):
+        values = m.detector_values(
+            p,
+            saturation_factor=2.0,
+            noise=sampled,
+            noise_gradient=noise_gradient,
+            generator=torch.Generator().manual_seed(0),
+        )
+        assert torch.equal(values, values.round()) and (values < UINT16_CEILING).all()
+        torch.testing.assert_close(torch.autograd.grad(values.sum(), p)[0], expected)
+
+
+def test_scatter_gradient_switch():
+    m = model(0.3)
+    (spr,) = m.fit_parameters(["log_spr"])
+    p = torch.linspace(1.0, 4.0, 21, dtype=torch.float64).reshape(3, 7).requires_grad_()
+    primary_only = torch.autograd.grad(m.components(p)[1].sum(), p)[0]
+    with_scatter = torch.autograd.grad(m.mean_counts(p).sum(), p)[0]
+    detached = m.mean_counts(p, scatter_gradient=False)
+    torch.testing.assert_close(detached, m.mean_counts(p))
+    assert not torch.allclose(with_scatter, primary_only)
+    grad_p, grad_spr = torch.autograd.grad(detached.sum(), [p, spr], allow_unused=True)
+    torch.testing.assert_close(grad_p, primary_only)
+    assert grad_spr is None
+
+
+def test_noise_gradient_reduces_poisson_bias():
+    lam0, target = 20.0, math.log(18.0)
+    loss = lambda y: (torch.log(y.clamp_min(1)) - target) ** 2
+    k = torch.arange(0, 200, dtype=torch.float64)
+    pmf = torch.distributions.Poisson(torch.tensor(lam0, dtype=torch.float64)).log_prob(k).exp()
+    exact = (pmf * (loss(k + 1) - loss(k))).sum()  # d/dlambda E[L(Y)] = E[L(Y+1) - L(Y)]
+    reference = torch.poisson(
+        torch.full((400_000,), lam0, dtype=torch.float64),
+        generator=torch.Generator().manual_seed(1),
     )
-    counts = torch.tensor([0.0, 1.0, 20.0, 1000.0], dtype=torch.float64)
-    encoded = encode_counts(counts, domain="normalized_log", normalization=n)
-    decoded, valid = decode_counts(encoded, domain="normalized_log", normalization=n)
-    assert valid.tolist() == [False, False, True, False]
-    torch.testing.assert_close(
-        decoded, torch.tensor([0.0, 0.0, 20.0, 0.0], dtype=decoded.dtype)
-    )
-    raw, raw_valid = decode_counts(
-        torch.tensor([0.0, float("nan")]), domain="raw_counts"
-    )
-    assert raw.tolist() == [0, 0] and raw_valid.tolist() == [True, False]
+    errors = []
+    for noise_gradient in (False, True):
+        lam = torch.tensor(lam0, dtype=torch.float64, requires_grad=True)
+        counts = sample_poisson(
+            lam.expand(400_000),
+            noise_gradient=noise_gradient,
+            generator=torch.Generator().manual_seed(1),
+        )
+        assert torch.equal(counts.detach(), reference)
+        errors.append(abs(torch.autograd.grad(loss(counts).mean(), lam)[0] / exact - 1).item())
+    assert errors[0] > 0.3 and errors[1] < 0.05
+
+
+def test_censored_pixels_have_zero_gradient():
+    counts = torch.tensor([10.0, 1e9], dtype=torch.float64, requires_grad=True)
+    to_uint16(counts, 1.0).sum().backward()
+    assert counts.grad.tolist() == [1.0, 0.0]
+
+
+def test_poisson_draw_is_reproducible_with_generator():
+    m = model(0.2)
+    p = torch.full((3, 7), 2.0, dtype=torch.float64)
+    first = m.sample_counts(p, generator=torch.Generator().manual_seed(5))
+    second = m.sample_counts(p, generator=torch.Generator().manual_seed(5))
+    assert torch.equal(first, second) and not torch.equal(first, m.mean_counts(p))
 
 
 def test_projection_and_acquisition_gradients():
@@ -151,19 +197,18 @@ def test_state_and_invalid_config():
     with pytest.raises(ValueError):
         m.mean_counts(torch.ones(2, 2))
     with pytest.raises(ValueError):
-        encode_counts(torch.ones(1), domain="unknown")
+        to_uint16(torch.ones(1), 0.0)
     with pytest.raises(ValueError):
-        Normalization(torch.tensor(0.0), torch.tensor(1.0))
+        m.photons_per_unit(0.0)
 
 
-def test_generator_exports_same_noise_draw_and_metadata(tmp_path, monkeypatch):
+def test_generator_writes_uint16_frames_without_metadata(tmp_path):
     from simcbctgenerator.generate_projections import DRRGenerator
     import SimpleITK as sitk
 
     g = DRRGenerator.__new__(DRRGenerator)
     g.acquisition = model(0.2)
-    g.calib = None
-    g.output_dir = tmp_path / "logs"
+    g.output_dir = tmp_path / "frames"
     g.system_config = SimpleNamespace(
         physics=SimpleNamespace(
             no_noise=False, no_scatter=False, saturation_factor=2.0
@@ -174,35 +219,43 @@ def test_generator_exports_same_noise_draw_and_metadata(tmp_path, monkeypatch):
     )
     g.convert_patient_volume = lambda patient: None
     g.set_projector = lambda iso: None
-    g.create_projections = lambda angle: np.full((3, 7), 2.0)
-    calls = []
-
-    def sample(mean):
-        calls.append(mean.copy())
-        return np.full_like(mean, 123.0)
-
-    monkeypatch.setattr(np.random, "poisson", sample)
+    g.create_projections = lambda angle: torch.full((3, 7), 2.0, dtype=torch.float64)
     image = g.generate_all_projections(
         SimpleNamespace(iso_center=np.zeros(3)),
         return_projections=True,
-        raw_counts_dir=tmp_path / "raw",
+        generator=torch.Generator().manual_seed(7),
     )
-    assert len(calls) == 2
-    restored = SharedAcquisition.from_state_dict(
-        torch.load(tmp_path / "logs/acquisition.pt", weights_only=True)
+    expected = g.acquisition.detector_values(
+        torch.full((3, 7), 2.0, dtype=torch.float64),
+        saturation_factor=2.0,
+        generator=torch.Generator().manual_seed(7),
     )
-    torch.testing.assert_close(restored.incident(), g.acquisition.incident())
-    raw = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "raw/0000.mhd")))
-    logs = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "logs/0000.mhd")))
-    norm = load_normalization(tmp_path / "logs/normalization.npz")
-    decoded, valid = decode_counts(
-        torch.from_numpy(logs), domain="normalized_log", normalization=norm
-    )
-    np.testing.assert_allclose(decoded.numpy(), raw)
-    assert valid.all()
+    stack = sitk.GetArrayFromImage(image)
+    frame = sitk.GetArrayFromImage(sitk.ReadImage(str(g.output_dir / "0000.mhd")))
+    assert stack.dtype == frame.dtype == np.uint16
+    np.testing.assert_array_equal(frame, stack[0])
+    np.testing.assert_array_equal(frame, expected.numpy())
+    assert sorted(f.name for f in g.output_dir.iterdir()) == [
+        "0000.mhd", "0000.raw", "0001.mhd", "0001.raw"
+    ]
     assert image.GetSpacing() == (2.0, 1.5, 1.0)
     assert image.GetOrigin() == (-6.0, -1.5, 0.0)
-    assert image.GetMetaData("simcbct.domain") == "normalized_log"
+
+
+def test_rtk_reads_uint16_frames_as_line_integrals(tmp_path):
+    itk = pytest.importorskip("itk")
+    from itk import RTK as rtk
+    import SimpleITK as sitk
+
+    values = np.array([[[0, 1, 2, 100], [30000, 65534, 65535, 12345]]], dtype=np.uint16)
+    sitk.WriteImage(sitk.GetImageFromArray(values), str(tmp_path / "0000.mhd"))
+    reader = rtk.ProjectionsReader[itk.Image[itk.F, 3]].New()
+    reader.SetFileNames([str(tmp_path / "0000.mhd")])
+    reader.Update()
+    expected = line_integrals_from_uint16(torch.from_numpy(values.astype(np.float64)))
+    np.testing.assert_allclose(
+        itk.array_from_image(reader.GetOutput()), expected.numpy(), atol=1e-5
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
@@ -247,21 +300,17 @@ def test_system_config_factory_uses_exposure_pixel_area_and_gain():
     torch.testing.assert_close(m.incident(), m.beam() * (2 * 3 * 0.8 * 0.6 * 10000))
 
 
-@pytest.mark.parametrize("domain", ["raw_counts", "normalized_log"])
-def test_explicit_scatter_and_beam_inverse(domain):
+def test_explicit_scatter_and_beam_inverse():
     from simcbctgenerator.acquisition import corrected_line_integrals
 
     m = model(0.2)
     p = torch.linspace(1, 4, 21, dtype=torch.float64).reshape(3, 7)
     i0, primary, scatter = m.components(p)
-    norm = m.normalization(saturation_factor=1.3)
-    values = encode_counts(primary + scatter, domain=domain, normalization=norm)
     corrected, valid = corrected_line_integrals(
-        values,
-        domain=domain,
-        normalization=norm,
+        to_uint16(primary + scatter, 0.1),
+        photons_per_unit=0.1,
         incident_counts=i0,
         scatter_counts=scatter,
     )
     assert valid.all()
-    torch.testing.assert_close(corrected, p)
+    torch.testing.assert_close(corrected, p, rtol=0, atol=1e-3)

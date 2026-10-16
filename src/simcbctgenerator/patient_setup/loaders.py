@@ -68,6 +68,27 @@ def _maybe_autosegment(patient, image: sitk.Image) -> sitk.Image:
     return mask
 
 
+def _resample_slices(patient) -> None:
+    """Interpolate CT (linear) and structure masks (linear, threshold 0.5) to ``ct_slice_spacing``."""
+    spacing = patient.config.ct_slice_spacing
+    ct = patient.ct_image
+    old = ct.GetSpacing()
+    if spacing is None or old[2] <= spacing:
+        return
+    size = list(ct.GetSize())
+    size[2] = int(round((size[2] - 1) * old[2] / spacing)) + 1
+    reference = sitk.Image(size, sitk.sitkUInt8)
+    reference.SetOrigin(ct.GetOrigin())
+    reference.SetDirection(ct.GetDirection())
+    reference.SetSpacing((old[0], old[1], spacing))
+    patient.ct_image = sitk.Resample(ct, reference, sitk.Transform(), sitk.sitkLinear, -1024.0, ct.GetPixelID())
+    patient.ct_array = sitk.GetArrayFromImage(patient.ct_image).astype(np.float32)
+    for name, mask in patient.mask_dictionary.items():
+        mask = sitk.Resample(sitk.Cast(mask, sitk.sitkFloat32), reference, sitk.Transform(), sitk.sitkLinear, 0.0)
+        patient.mask_dictionary[name] = sitk.Cast(mask >= 0.5, sitk.sitkUInt8)
+    logger.info(f"Interpolated CT and masks from {old[2]} mm to {spacing} mm slices")
+
+
 def _infer_motion_surrogate(patient) -> None:
     thorax_organs = set(MOTION_SURROGATE_THORAX_ORGANS)
     pelvis_organs = set(MOTION_SURROGATE_PELVIS_ORGANS)
@@ -106,7 +127,7 @@ class PatientLoader:
         )
         return {}
 
-    def save_real_cbct(self, patient, path: Path) -> None:
+    def save_real_cbct(self, patient, path: Path, spacing: tuple | None = None) -> None:
         """Export a previously acquired CBCT to *path* as ``<patient_id>.nii.gz``."""
         logger.warning(
             f"save_real_cbct is not implemented for modality: {patient.config.image_modality}"
@@ -155,6 +176,7 @@ class _ImageFilePatientLoader(PatientLoader):
         else:
             _apply_export_structure_config(patient, mask)
 
+        _resample_slices(patient)
         _infer_motion_surrogate(patient)
         patient.set_projector_geometry()
         patient.all_rois = set(organ.lower() for organ in patient.dicom_reader.Contour_Names)
@@ -247,6 +269,7 @@ class XVIPatientLoader(PatientLoader):
 
         patient.dicom_reader.set_contour_names_and_associations(contour_names=contour_names_to_load)
         patient.dicom_reader.get_images_and_mask()
+        _resample_slices(patient)
         _infer_motion_surrogate(patient)
         patient.set_projector_geometry(iso_center=iso_center)
         patient._valid = True
@@ -288,7 +311,7 @@ class XVIPatientLoader(PatientLoader):
         logger.warning(f"No valid CBCT reconstruction found for patient {patient.id}")
         return values
 
-    def save_real_cbct(self, patient, path: Path) -> None:
+    def save_real_cbct(self, patient, path: Path, spacing: tuple | None = None) -> None:
         path = Path(path)
         path.mkdir(exist_ok=True, parents=True)
         if not patient.cbct_dir.exists():
@@ -300,7 +323,7 @@ class XVIPatientLoader(PatientLoader):
             recon = scan / "Reconstruction"
             if not recon.exists():
                 continue
-            img, _ = get_sitk_image_from_xvi(recon)
+            img, _ = get_sitk_image_from_xvi(recon, **({} if spacing is None else {"spacing": spacing}))
             if img is not None:
                 img = sitk.Cast(img, sitk.sitkInt16)
                 sitk.WriteImage(img, path / (patient.id + ".nii.gz"))

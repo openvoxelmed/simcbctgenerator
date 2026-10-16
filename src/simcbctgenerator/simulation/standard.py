@@ -10,9 +10,10 @@ from typing import Any, Optional, Tuple, Union
 import numpy as np
 import SimpleITK as sitk
 
+from simcbctgenerator.acquisition import BeamProfile
 from simcbctgenerator.cbct_reconstruction import SyntheticCBCTReconstruction
 from simcbctgenerator.generate_4d_ct import FourDCTGenerator
-from simcbctgenerator.generate_projections import DRRGenerator, double_sigmoid_profile, gaussian
+from simcbctgenerator.generate_projections import DRRGenerator
 from simcbctgenerator.utils.config import (
     CBCTSystemConfig,
     GeometryConfig,
@@ -186,28 +187,13 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
         system_config: CBCTSystemConfig,
         include_beam_profile: bool = False,
     ) -> None:
+        # The generator already returns uint16 detector values; recover line
+        # integrals with `-log(max(values, 1) / 65535)` as RTK does.
         arr = sitk.GetArrayFromImage(projections_sitk)
-        # Export the stacked projections as uint16 detector counts so callers can
-        # recover log-attenuation with `-log(counts / 65535)`. Using an
-        # approximation like exp(11.1) slightly exceeds uint16 max and clips all
-        # open-beam pixels to 65535, which collapses the dynamic range.
-        linear = np.iinfo(np.uint16).max * np.exp(-arr)
         if include_beam_profile:
-            off = system_config.geometry.detector_offset
-            pw = system_config.geometry.detector_pixels_w
-            ps = system_config.pixel_size[0]
-            x = np.linspace(-pw * ps / 2, pw * ps / 2, pw) + off
-            phys = system_config.physics
-            if phys.bp_ds_slope1 != 0.0:
-                bp_norm = double_sigmoid_profile(
-                    x, phys.bp_ds_Afloor, phys.bp_ds_edge1, phys.bp_ds_slope1, phys.bp_ds_edge2, phys.bp_ds_slope2
-                ).astype(np.float32)
-            else:
-                bp = np.maximum(gaussian(x, system_config.bp_amplitude, 0, system_config.bp_std), system_config.bp_floor)
-                bp_norm = (bp / bp.max()).astype(np.float32)
-            linear = linear * bp_norm
-
-        arr = np.clip(linear, 0, np.iinfo(np.uint16).max).astype(np.uint16)
+            beam = BeamProfile.from_system_config(system_config)()[0]
+            bp_norm = (beam / beam.max()).numpy()
+            arr = np.clip(arr * bp_norm, 0, np.iinfo(np.uint16).max).astype(np.uint16)
         out = sitk.GetImageFromArray(arr)
         px = system_config.pixel_size
         out.SetSpacing((px[0], px[1], 1.0))

@@ -102,7 +102,7 @@ def resample_to_spacing(image: sitk.Image, new_spacing: tuple = (1.0, 1.0, 4.0))
 
     return resampler.Execute(image)
 
-def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_transform:bool=False) -> (sitk.Image, dict):
+def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_transform:bool=False, spacing:tuple=(1.0, 1.0, 4.0)) -> (sitk.Image, dict):
     if not list(path.glob('*.SCAN')):
         logger.warning(f"No scan found in {path}")
         if return_transform:
@@ -185,8 +185,7 @@ def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_trans
         # Apply correction matrix
         resampled_image = resample(sitk_image, ctImage, transform)
     else:
-        # Resample to 1x1x4 mm spacing
-        resampled_image = resample_to_spacing(sitk_image, new_spacing=(1.0, 1.0, 4.0))
+        resampled_image = resample_to_spacing(sitk_image, new_spacing=tuple(spacing))
 
     corrected_image = sitk.GetImageFromArray(sitk.GetArrayFromImage(resampled_image).astype(np.int16)-1024)
     corrected_image.CopyInformation(resampled_image)

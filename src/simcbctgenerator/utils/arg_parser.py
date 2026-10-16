@@ -206,6 +206,7 @@ def add_patient_arguments(parser):
     group.add_argument('--priority', type=int, nargs='+', help='Priority of the patient structures')
     group.add_argument('--cm_mask', type=str, help='mask used for correcting the contrast agent in the bowel.')
     group.add_argument('--use_totalsegmentator', action='store_true', help='Use TotalSegmentator for automatic organ segmentation (default: False)')
+    group.add_argument('--ct_slice_spacing', type=float, help='Interpolate CT and masks to this slice spacing (mm) before projection')
     group.add_argument('--image_modality', type=str, choices= ['DUMMY', 'SYNRAD', 'XVI'], help='Key for the image modality in the config file')
 
 
@@ -380,8 +381,11 @@ def merge_config_and_args(config, args):
     Merges configuration from INI file with command-line arguments.
     """
     args_dict = vars(args)
+    # ConfigParser lowercases INI keys; restore case-sensitive arg names such as T1 and T2.
+    arg_names = {name.lower(): name for name in args_dict}
     for subgroup, group in config.items():
         for key, value in group.items():
+            key = arg_names.get(key, key)
             converted = auto_convert(value)
             if args_dict[key] is None or (isinstance(args_dict[key], bool) and isinstance(converted, bool)):
                 args_dict[key] = converted

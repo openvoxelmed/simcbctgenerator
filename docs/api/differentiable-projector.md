@@ -39,8 +39,9 @@ and accumulation order in forward are unchanged. The binding supports
 monochromatic and polychromatic projection, exact nearest CT gradients, and an
 optional trilinear camera-gradient surrogate.
 
-Install the build dependency with `uv sync --extra cuda-projector`. A compatible
-CUDA toolkit with `nvcc` and a C++ compiler must already be installed. The first
+`DRRGenerator` projects with this binding, so its build dependency `ninja` is a
+core dependency. A compatible CUDA toolkit with `nvcc` and a C++ compiler must
+already be installed. The first
 constructor builds the extension; subsequent processes use PyTorch's build cache.
 Build failures propagate.
 

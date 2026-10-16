@@ -56,18 +56,13 @@ def test_save_stacked_projections_preserves_open_beam_dynamic_range(tmp_path):
     simulator = StandardCBCTSimulator(gpu=False)
     system_config = CBCTSystemConfig.for_vendor(Vendor.ELEKTA)
 
-    # Open beam (log attenuation = 0) should export to the exact uint16 max,
-    # not clip from an oversized exponential approximation.
-    projections = sitk.GetImageFromArray(
-        np.array([[[0.0, 0.5], [1.0, 2.0]]], dtype=np.float32)
-    )
+    # The generator's uint16 detector values, including the open-beam ceiling,
+    # are exported unchanged.
+    values = np.array([[[65535, 39749], [24109, 8869]]], dtype=np.uint16)
 
-    simulator._save_stacked_projections(projections, tmp_path, system_config)
+    simulator._save_stacked_projections(sitk.GetImageFromArray(values), tmp_path, system_config)
 
     exported = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "projections_simulated.mha")))
-    counts = exported.astype(np.float32)
-    recovered = -np.log(np.clip(counts, 1.0, None) / np.iinfo(np.uint16).max)
 
     assert exported.dtype == np.uint16
-    assert int(exported[0, 0, 0]) == np.iinfo(np.uint16).max
-    assert np.allclose(recovered, sitk.GetArrayFromImage(projections), atol=2e-4)
+    np.testing.assert_array_equal(exported, values)
