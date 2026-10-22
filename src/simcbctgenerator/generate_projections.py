@@ -19,8 +19,8 @@
 """Module for generating Digitally Reconstructed Radiographs (DRRs) from CT volumes."""
 
 from pathlib import Path
-from simcbctgenerator.projector import CBCT, Volume, geo
-from simcbctgenerator.projector.torch_cuda import CudaProjector, prepare_geometry
+from simcbctgenerator.projector import CBCT, geo
+from simcbctgenerator.projector.nanodrr import NanoProjector
 import SimpleITK as sitk
 from simcbctgenerator.utils.config import CBCTSystemConfig
 from simcbctgenerator.utils.math import expit
@@ -70,7 +70,7 @@ class DRRGenerator:
     def __init__(self, output_dir: Path, system_config: CBCTSystemConfig):
         self.system_config = system_config
         self.output_dir = output_dir
-        self.projector: CudaProjector = None
+        self.projector: NanoProjector = None
         self.lps_from_ijk: geo.FrameTransform = None
         self.delete_projections()
         self._define_scatter()
@@ -134,7 +134,6 @@ class DRRGenerator:
         detector_offset_y=initial_offset_y
         )
 
-        # Release the previous CUDA texture before allocating the next one
         self.projector = None
 
         # Convert T1/T2 from HU to density units (same conversion as volume)
@@ -145,11 +144,10 @@ class DRRGenerator:
             T1_density = mu_ref * (self.system_config.physics.T1 + 1000.0) / 10000.0
             T2_density = mu_ref * (self.system_config.physics.T2 + 1000.0) / 10000.0
 
-        sdd = self.cbct.source_to_detector_distance
-        self.projector = CudaProjector(
+        self.projector = NanoProjector(
             self.density,
-            max_ray_length_mm=float(np.sqrt(sdd**2 + self.cbct.detector_height**2 + self.cbct.detector_width**2)),
-            threads=self.system_config.physics.threads,
+            self.lps_from_ijk.data,
+            sdd=self.cbct.source_to_detector_distance,
             spectral_data=self.spectral_data,
             T1=T1_density,
             T2=T2_density,
@@ -191,9 +189,7 @@ class DRRGenerator:
         else:
             self.cbct.move_to(beta=90, alpha=alpha)
 
-        camera = self.cbct.get_camera_projection()
-        geometry = prepare_geometry(self.patient, camera, device=self.density.device)
-        return self.projector.project(geometry, (camera.sensor_height, camera.sensor_width))
+        return self.projector.project(self.cbct.get_camera_projection())
 
     def convert_patient_volume(self, patient, origin=None):
         spacing = patient.ct_image.GetSpacing()
@@ -222,12 +218,6 @@ class DRRGenerator:
                                 [0,0,0,1]])
 
             self.lps_from_ijk =geo.FrameTransform(transform)
-
-        # The XYZ Volume only supplies shape and affine for the projection geometry
-        self.patient = Volume(
-            data=patient.ct_array.transpose(2, 1, 0),
-            anatomical_from_IJK=self.lps_from_ijk
-        )
 
     def _define_scatter(self):
         #incident_count requires pixel size, photon flux and mAs

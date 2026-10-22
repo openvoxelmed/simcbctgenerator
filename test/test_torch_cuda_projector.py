@@ -347,18 +347,21 @@ def test_drr_generator_matches_legacy_projector():
         data=g.density.cpu().numpy().transpose(2, 1, 0),
         anatomical_from_IJK=g.lps_from_ijk,
     )
+    # nanodrr samples trilinearly and the legacy projector nearest-neighbour, so
+    # they agree to the interpolation-model difference (about 1 % on this coarse CT).
+    def relative_l2(actual, expected):
+        return np.linalg.norm(actual - expected) / np.linalg.norm(expected)
+
     with LegacyProjector(reference, device=g.cbct, threads=16) as legacy:
         for angle in (0.0, 73.0, 181.0):
             actual = g.create_projections(angle)
             assert actual.is_cuda
-            np.testing.assert_array_equal(actual.cpu().numpy(), legacy.project())
-        # 4D motion hands the generator a CuPy volume for every view.
+            assert relative_l2(actual.cpu().numpy(), legacy.project()) < 0.03
+        # 4D motion hands the generator a new volume for every view.
         moved = cp.from_dlpack(g.density.flip(0).contiguous())
         g.projector.update_volume(torch.from_dlpack(moved))
         legacy.update_volume_textures(moved)
-        np.testing.assert_array_equal(
-            g.create_projections(90.0).cpu().numpy(), legacy.project()
-        )
+        assert relative_l2(g.create_projections(90.0).cpu().numpy(), legacy.project()) < 0.03
 
 
 def test_inference_mode_forward(scene):

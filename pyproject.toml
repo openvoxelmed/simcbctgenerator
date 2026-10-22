@@ -49,6 +49,7 @@ dependencies = [
     "tqdm>=4.67.1",
     "xraydb>=4.5.0",
     "xdrt @ git+https://github.com/LFetty/xdrt.git",
+    "nanodrr>=0.1.7,<0.2 ; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]

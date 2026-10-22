@@ -1,0 +1,64 @@
+"""CBCT projection with nanodrr: monochromatic or two-material polychromatic line integrals."""
+
+import numpy as np
+import torch
+from nanodrr.data import Subject
+from nanodrr.drr import DRR
+
+
+class NanoProjector:
+    """Line integrals of a ZYX attenuation volume (mm^-1), one camera at a time.
+
+    ``world_from_ijk`` is the volume's 4x4 LPS affine with ijk = xyz. With
+    ``spectral_data`` the density is split into water and bone, linearly between
+    ``T1`` and ``T2`` (density units, ``T2 > T1``), and the projection is
+    ``-log sum_k s_k exp(-L_water r_water[k] - L_bone r_bone[k])`` as in the
+    native polychromatic kernel. nanodrr samples trilinearly, ``n_samples`` per ray.
+    """
+
+    def __init__(self, volume, world_from_ijk, *, sdd, n_samples=500, spectral_data=None, T1=0.0, T2=0.0):
+        affine = torch.as_tensor(np.asarray(world_from_ijk), dtype=torch.float64)
+        self.world_from_ijk = affine.float().to(volume.device)
+        self.ijk_from_world = affine.inverse().float().to(volume.device)
+        self.sdd = torch.tensor([float(sdd)], device=volume.device)
+        self.n_samples = n_samples
+        self.T1, self.T2 = T1, T2
+        self.spectrum = None
+        if spectral_data is not None:
+            self.spectrum = volume.new_tensor(
+                np.stack([spectral_data.spectrum, spectral_data.ratio_water, spectral_data.ratio_bone])
+            )
+        self._drr, self._intrinsic = None, None
+        self.update_volume(volume)
+
+    def _subject(self, image):
+        image = image[None, None]
+        return Subject(
+            image, image.new_zeros(1, 1, 1, 1, 1), self.world_from_ijk, self.ijk_from_world,
+            Subject._make_voxel_to_grid(image.shape).to(image.device), image.new_zeros(3),
+            max_label=0, convert_to_mu=False,
+        )
+
+    def update_volume(self, volume):
+        """Render a new ZYX attenuation volume from now on (no copy)."""
+        if self.spectrum is None:
+            self.subjects = [self._subject(volume)]
+        else:
+            bone = ((volume - self.T1) / (self.T2 - self.T1)).clamp(0, 1)
+            self.subjects = [self._subject(volume * (1 - bone)), self._subject(volume * bone)]
+
+    def project(self, camera):
+        """Line integrals ``(H, W)`` for a ``CameraProjection``."""
+        intrinsic = np.asarray(camera.intrinsic.data, dtype=np.float64)
+        if self._intrinsic is None or not np.array_equal(intrinsic, self._intrinsic):
+            k_inv = torch.from_numpy(np.linalg.inv(intrinsic)).float()[None].to(self.sdd.device)
+            self._drr = DRR(k_inv, self.sdd, camera.sensor_height, camera.sensor_width)
+            self._intrinsic = intrinsic
+        rt_inv = torch.as_tensor(np.asarray(camera.world_from_camera3d.data), dtype=torch.float32, device=self.sdd.device)
+        lines = [self._drr(subject, rt_inv[None], n_samples=self.n_samples)[0, 0] for subject in self.subjects]
+        if self.spectrum is None:
+            return lines[0]
+        transmission = torch.zeros_like(lines[0])
+        for weight, ratio_water, ratio_bone in self.spectrum.T:
+            transmission += weight * torch.exp(-(lines[0] * ratio_water + lines[1] * ratio_bone))
+        return -transmission.clamp_min(1e-10).log()
