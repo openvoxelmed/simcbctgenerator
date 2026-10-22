@@ -288,20 +288,17 @@ class SyntheticCBCTReconstruction:
     def itk_to_sitk(self, img):
         sitk_img = sitk.GetImageFromArray(itk.array_from_image(img))
 
-        sitk_img.SetDirection((0.0, 0.0, -1.0,
-                               -1.0, 0.0, 0.0,
-                               0.0, -1.0, 0.0))
+        # RTK's frame maps to LPS by this rotation. Placing the RTK grid with it and letting
+        # DICOMOrient flip the axes keeps every voxel at its true LPS position; the flipped
+        # axes then start at -(origin + (size - 1) * spacing), not at the RTK origin.
+        direction = np.array([[0.0, 0.0, -1.0],
+                              [-1.0, 0.0, 0.0],
+                              [0.0, -1.0, 0.0]])
+        sitk_img.SetSpacing([float(s) for s in img.GetSpacing()])
+        sitk_img.SetOrigin((direction @ np.array(img.GetOrigin(), dtype=np.float64)).tolist())
+        sitk_img.SetDirection(direction.flatten().tolist())
 
         sitk_img_corrected = sitk.DICOMOrient(sitk_img)
-        origin = getattr(self, 'export_origin', None)
-        spacing = getattr(self, 'export_spacing', None)
-        if origin is None:
-            self.export_origin = np.array(self.system_config.recon_origin)[[0, 2, 1]]
-            self.export_spacing = np.array(self.system_config.recon_spacing)[[0, 2, 1]]
-            origin = self.export_origin
-            spacing = self.export_spacing
-        sitk_img_corrected.SetOrigin(origin)
-        sitk_img_corrected.SetSpacing(spacing)
 
         return sitk_img_corrected
 

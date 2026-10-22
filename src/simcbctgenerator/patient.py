@@ -151,12 +151,12 @@ class Patient:
                 iso_center = np.array(image.GetOrigin())
 
         center = ((np.array(self.ct_image.GetSize()) - 1) / 2 * np.array(self.ct_image.GetSpacing()))
-        if reference_cbct is not None:
-            self.shifted_origin = -(np.array(self.ct_image.TransformPhysicalPointToIndex(np.array(iso_center).tolist())) - 1.0) * np.array(self.ct_image.GetSpacing())
-        elif self.config.image_modality.value.image_center == ImageCenter.IMAGECENTER:
+        if reference_cbct is None and self.config.image_modality.value.image_center == ImageCenter.IMAGECENTER:
             self.shifted_origin = -center
         else:
-            self.shifted_origin = -(np.array(self.ct_image.TransformPhysicalPointToIndex(np.array(iso_center).tolist())) - 1.0) * np.array(self.ct_image.GetSpacing())
+            # Put the isocentre exactly at world (0, 0, 0): no rounding to a voxel, no offset.
+            iso_index = np.array(self.ct_image.TransformPhysicalPointToContinuousIndex(np.array(iso_center, dtype=np.float64).tolist()))
+            self.shifted_origin = -iso_index * np.array(self.ct_image.GetSpacing())
         self.original_origin = np.array(self.ct_image.GetOrigin())
         self.ct_image.SetOrigin(np.asarray(self.shifted_origin).tolist())
         # The DRR projector expects the isocenter in the *shifted* coordinate frame
