@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.func import functional_call
 
-from simcbctgenerator.motion.field_operations import warp_volume
+from momo.field_operations import warp_volume
 from simcbctgenerator.projector import CameraPose, TorchProjector
 
 

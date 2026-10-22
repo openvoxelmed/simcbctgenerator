@@ -29,7 +29,7 @@ import SimpleITK as sitk
 import torch
 from pydantic import BaseModel, Field
 
-from simcbctgenerator.motion.field_operations import (
+from momo.field_operations import (
     compose_displacements,
     invert_displacement,
     warp_volume,

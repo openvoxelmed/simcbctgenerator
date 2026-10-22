@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from simcbctgenerator.motion.field_operations import smoothness_energy, warp_volume
+from momo.field_operations import smoothness_energy, warp_volume
 from .differentiable import CameraPose
 from .torch_cuda import CudaProjector, prepare_differentiable_geometry
 from .volume import Volume

@@ -21,7 +21,6 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent))
-import cupy as cp
 import SimpleITK as sitk
 from testConfigPatient import DUMMY_CONFIG, DUMMY_CONFIG2, get_dummy_patient
 from simcbctgenerator.generate_4d_ct import FourDCTGenerator
@@ -90,7 +89,7 @@ def test_4d_ct_generation(region="PELVIS", use_autoseg=False, num_phases=10):
     print(f"Generating {num_phases} 4D CT phases...")
     cts = []
     for idx in range(num_phases):
-        ct_phase = cp.asnumpy(generator.generate_dynamic_4d_CT(idx))
+        ct_phase = generator.generate_dynamic_4d_CT(idx).cpu().numpy()
         cts.append(ct_phase)
         if (idx + 1) % 5 == 0:
             print(f"  Generated phase {idx + 1}/{num_phases}")

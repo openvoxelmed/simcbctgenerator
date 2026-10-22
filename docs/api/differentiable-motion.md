@@ -53,7 +53,7 @@ inferior coordinate centered between the lung and bowel extents.
 ```python
 import torch
 
-from simcbctgenerator.motion.differentiable import (
+from momo.differentiable import (
     DifferentiableThoraxAbdomenMotion,
     FixedMotionGeometry,
     anatomical_region_masks,

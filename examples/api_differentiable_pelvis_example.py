@@ -18,7 +18,7 @@ import SimpleITK as sitk
 import torch
 
 from api_differentiable_projector_example import camera_geometry, fit
-from simcbctgenerator.motion.differentiable import (
+from momo.differentiable import (
     DifferentiablePelvisMotion, PelvisMotionInitialValues, preprocess_pelvis_geometry,
     jacobian_determinant, compose_displacements, invert_displacement,
 )

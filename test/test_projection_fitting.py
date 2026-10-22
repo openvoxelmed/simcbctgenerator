@@ -9,7 +9,7 @@ import SimpleITK as sitk
 import torch
 
 from simcbctgenerator.api import ProjectionFittingPipeline
-from simcbctgenerator.motion.field_operations import warp_volume
+from momo.field_operations import warp_volume
 from simcbctgenerator.projector import (
     CBCT,
     CameraPose,

@@ -23,7 +23,7 @@ sys.path.insert(0, str(_project_root / "src"))
 import SimpleITK as sitk
 import torch
 
-from simcbctgenerator.motion.differentiable import (
+from momo.differentiable import (
     DifferentiableThoraxAbdomenMotion,
     MotionModelInitialValues,
     preprocess_fixed_geometry,
@@ -72,7 +72,7 @@ def prepare_model(
     ct: sitk.Image, masks: dict[str, sitk.Image], device: str
 ) -> DifferentiableThoraxAbdomenMotion:
     """Propagate patient-specific direction bases once, outside autograd."""
-    from simcbctgenerator.motion.motion_deformation_model_thorax import (
+    from momo.legacy.motion_deformation_model_thorax import (
         MotionDeformationModelThorax,
     )
     from simcbctgenerator.utils.config import MotionConfig

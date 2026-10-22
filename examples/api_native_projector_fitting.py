@@ -23,7 +23,7 @@ import torch
 from api_differentiable_motion_example import load_images, prepare_model, save_image
 from api_differentiable_projector_example import attenuation, camera_geometry, fit
 from validate_projector_nearest import benchmark
-from simcbctgenerator.motion.field_operations import warp_volume
+from momo.field_operations import warp_volume
 from simcbctgenerator.projector import CameraPose, Volume
 from simcbctgenerator.projector.torch_cuda import (
     CudaProjector,

@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from projector_animation_scene import arguments, load_scene, animate
 from api_differentiable_motion_example import prepare_model, save_image
-from simcbctgenerator.motion.field_operations import (
+from momo.field_operations import (
     warp_volume,
     invert_displacement,
     jacobian_determinant,

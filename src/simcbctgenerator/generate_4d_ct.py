@@ -16,58 +16,42 @@
 # limitations under the License.
 ###############################################################################
 
-"""Module to generate 4D CT images with simulated respiratory motion."""
+"""Generate 4D CT images by deforming the patient CT with a momo motion model."""
 
-
-
-# Import Windows CUDA_PATH for dll (required for some Python versions,
-# https://docs.python.org/3/whatsnew/3.8.html#bpo-36085-whatsnew)
-import sys
-import os
-
-if sys.platform == 'win32':
-    os.add_dll_directory(os.path.join(os.environ['CUDA_PATH'], 'bin'))
-
-import SimpleITK as sitk
-import numpy as np
-from simcbctgenerator.utils.config import MotionConfig
-from simcbctgenerator.motion.motion_deformation_model_pelvis import MotionDeformationModelPelvis
-from simcbctgenerator.motion.motion_deformation_model_thorax import MotionDeformationModelThorax
-from simcbctgenerator.motion.motion_deformation_model_abdomen import MotionDeformationModelAbdomen
-from simcbctgenerator.motion.apply_motion_field import ApplyMotionField
 import logging
+from math import pi
+
+import numpy as np
+import SimpleITK as sitk
+import torch
+from momo import Periodic, warp_volume
+from momo.heuristics import abdomen_motion, pelvis_motion, thorax_motion
+
 from simcbctgenerator.utils import log_time
+from simcbctgenerator.utils.config import MotionConfig
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_HEART_AMPLITUDE = 3.0
+
+
+def _mask(image: sitk.Image, device: torch.device) -> torch.Tensor:
+    return torch.from_numpy(sitk.GetArrayFromImage(image)).to(device) != 0
+
+
 class FourDCTGenerator:
-    """Generator for 4D CT with respiratory motion simulation."""
+    """Generator for 4D CT with respiratory (and cardiac) motion simulation."""
 
-    def __init__(self, motion_config:MotionConfig, createDebugOutput=False):
+    def __init__(self, motion_config: MotionConfig, device: str | torch.device = "cuda"):
         self.motion_config = motion_config
-
+        self.device = torch.device(device)
         self.rng = np.random.default_rng()
-
-        self._init_resampler()
-
-        self.createDebugOutput = createDebugOutput
-
-        self.instanceApplyMotionFieldWithCupy = None
+        self.model = None
+        self.resampledVolumeGPU = None
 
     def initialize(self, patient):
         self.patient = patient
         self.create_motion_deformation()
-
-    def _init_resampler(self):
-        self.resampler = sitk.ResampleImageFilter()
-        self.resampler.SetInterpolator(sitk.sitkLinear)
-
-    def resample(self, deformation_transform:sitk.DisplacementFieldTransform):
-
-        self.resampler.SetTransform(deformation_transform)
-        self.resampler.SetReferenceImage(self.patient.ct_image)
-
-        return self.resampler.Execute(self.patient.ct_image)
 
     def _validate_and_generate_surrogate(self):
         """Ensure motion_surrogate matches the expected format for the selected motion type.
@@ -151,80 +135,51 @@ class FourDCTGenerator:
 
     @log_time(logger)
     def create_motion_deformation(self):
+        """Build the motion model once; the patient CT is its reference (zero signal) state."""
         self._validate_and_generate_surrogate()
+        config, device = self.motion_config, self.device
+        ct_image = self.patient.ct_image
+        spacing = ct_image.GetSpacing()
+        breathing = Periodic(config.time_per_breathing_cycle, config.phase_offset_breathing / (2 * pi))
+        common = dict(breathing=breathing, reference_time=None)
+        if config.motion_type != MotionConfig.MotionType.PELVIS:
+            masks = {name: _mask(mask, device) for name, mask in self.patient.motion_surrogate.items()}
+            common.update(
+                heartbeat=Periodic(config.time_per_heartbeat_cycle, config.phase_offset_heart / (2 * pi)),
+                heart_support=config.amplitude_heart if config.amplitude_heart is not None else DEFAULT_HEART_AMPLITUDE,
+            )
+        if config.motion_type != MotionConfig.MotionType.THORAX:
+            ct = torch.from_numpy(sitk.GetArrayFromImage(ct_image).astype(np.float32)).to(device)
 
-        if self.motion_config.motion_type == MotionConfig.MotionType.PELVIS:
-            volume_sitk = self.patient.ct_image
-
-            # motion_surrogate is sitk.Image for PELVIS
-            mask_surrogate_sitk = sitk.Cast(self.patient.motion_surrogate, sitk.sitkUInt8)
-
-            paramsMotionDeformationMotionField = MotionDeformationModelPelvis.ParamsMotionDeformation()
-            paramsMotionDeformationMotionField.createDebugOutput = self.createDebugOutput
-            self.motionDeformationModel = MotionDeformationModelPelvis(paramsMotionDeformationMotionField, self.motion_config)
-            self.motionDeformationModel.computeMotionDeformation(volume_sitk, mask_surrogate_sitk, self.motion_config.amplitude_breathing)
-            self.debugOutput = self.motionDeformationModel.debugOutput
-
-        elif self.motion_config.motion_type == MotionConfig.MotionType.THORAX:
-            volume_sitk = self.patient.ct_image
-
-            # motion_surrogate is Dict[str, sitk.Image] for THORAX
-
-            paramsMotionDeformationMotionField = MotionDeformationModelThorax.ParamsMotionDeformation()
-            paramsMotionDeformationMotionField.createDebugOutput = self.createDebugOutput
-            self.motionDeformationModel = MotionDeformationModelThorax(paramsMotionDeformationMotionField, self.motion_config)
-            self.motionDeformationModel.computeMotionDeformation(volume_sitk, self.patient.motion_surrogate, self.motion_config.amplitude_breathing, self.motion_config.amplitude_heart)
-            self.debugOutput = self.motionDeformationModel.debugOutput
-
-        elif self.motion_config.motion_type == MotionConfig.MotionType.ABDOMEN:
-            volume_sitk = self.patient.ct_image
-
-            # motion_surrogate is Dict[str, sitk.Image] for ABDOMEN (thorax + pelvis organs)
-            amplitude_heart = self.motion_config.amplitude_heart if self.motion_config.amplitude_heart is not None else 3.0
-
-            paramsMotionDeformationMotionField = MotionDeformationModelAbdomen.ParamsMotionDeformation()
-            paramsMotionDeformationMotionField.createDebugOutput = self.createDebugOutput
-            self.motionDeformationModel = MotionDeformationModelAbdomen(paramsMotionDeformationMotionField, self.motion_config)
-            self.motionDeformationModel.computeMotionDeformation(volume_sitk, self.patient.motion_surrogate, self.motion_config.amplitude_breathing, amplitude_heart)
-            self.debugOutput = self.motionDeformationModel.debugOutput
-
+        if config.motion_type == MotionConfig.MotionType.PELVIS:
+            surrogate = _mask(self.patient.motion_surrogate, device)
+            model = pelvis_motion(ct, surrogate, spacing, amplitude=config.amplitude_breathing, **common)
+        elif config.motion_type == MotionConfig.MotionType.THORAX:
+            model = thorax_motion(masks["lung"], masks["heart"], masks["spine"], spacing,
+                                  lung_support=config.amplitude_breathing, **common)
+        elif config.motion_type == MotionConfig.MotionType.ABDOMEN:
+            model = abdomen_motion(ct, masks["lung"], masks["heart"], masks["spine"], masks["bowel"], spacing,
+                                   amplitude=config.amplitude_breathing, **common)
         else:
             raise NotImplementedError('motion config type not implemented')
 
-    def generate_dynamic_4d_CT(self, i: int) -> sitk.Image:
-        """generates a SimpleITK Image of the 4d CT at a specific index (projection).
-           This uses the breathing motion defined in the configs.
+        self.model = model.requires_grad_(False)
+        self._ct = torch.from_numpy(np.ascontiguousarray(self.patient.ct_array, dtype=np.float32)).to(device)[None, None]
+        self._spacing = torch.tensor(spacing, dtype=torch.float32, device=device)
+        self._identity = torch.eye(3, device=device)  # fields are along the image axes
 
-        Args:
-            i (int): index of the projection
+    def generate_dynamic_4d_CT(self, i: int) -> torch.Tensor:
+        """Attenuation volume ``(D,H,W)`` at projection ``i``, with timing jitter."""
+        t = i * self.motion_config.time_per_projection + self.rng.normal(0, self.motion_config.uncertainty)
+        return self.get_4d_CT(t)
 
-        Returns:
-            sitk.Image: deformed CT image
-        """
-
-        t = i*self.motion_config.time_per_projection + self.rng.normal(0, self.motion_config.uncertainty,1)
-        ct = self.get_4d_CT(t)
-        return ct
-
-    def get_4d_CT(self, t : float):
-        self.motion_field_cp = self.motionDeformationModel.getMotionField_cp(t) #, self.motion_config.time_per_breathing_half_cycle)
-
-        if self.instanceApplyMotionFieldWithCupy is None:
-           self.instanceApplyMotionFieldWithCupy = ApplyMotionField(self.patient.ct_array) #, self.displacement_field)
-
-        self.instanceApplyMotionFieldWithCupy.setMotionField_cp(self.motion_field_cp)
-
-        self.instanceApplyMotionFieldWithCupy.resampleVolume(True)
-
-        self.instanceApplyMotionFieldWithCupy.updateResampledVolumeOnHost()
-
+    @torch.no_grad()
+    def get_4d_CT(self, t: float) -> torch.Tensor:
+        """Attenuation volume ``(D,H,W)`` of the CT deformed to time ``t`` in seconds."""
+        field = self.model(float(t))
+        hu = warp_volume(self._ct, field[None], self._spacing, self._identity)[0, 0]
+        self.resampledVolumeGPU = (hu.clamp(-1000.0, 3071.0) + 1000.0) / 53220.0
         return self.resampledVolumeGPU
 
     def reset(self):
-        self.instanceApplyMotionFieldWithCupy.free()
-        self.instanceApplyMotionFieldWithCupy = None
-
-    #add easy access
-    @property
-    def resampledVolumeGPU(self):
-        return self.instanceApplyMotionFieldWithCupy.outputVolumeOnGPU_gpuarray
+        self.resampledVolumeGPU = None

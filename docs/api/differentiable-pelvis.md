@@ -7,7 +7,7 @@ parameters in PyTorch. Its tensor operations support CPU and CUDA; one-time
 legacy anatomy preprocessing requires CUDA/CuPy.
 
 ```python
-from simcbctgenerator.motion.differentiable import (
+from momo.differentiable import (
     DifferentiablePelvisMotion, PelvisMotionInitialValues,
     preprocess_pelvis_geometry,
 )
