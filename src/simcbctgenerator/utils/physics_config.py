@@ -18,6 +18,7 @@
 
 """Physics configuration for per-patient X-ray parameters."""
 import json
+from functools import lru_cache
 import yaml
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -446,3 +447,33 @@ def generate_spectral_data(
         energies_kev=energies_kev.astype(np.float32).tolist(),
         ref_energy_kev=ref_energy_kev,
     )
+
+
+def spectral_settings(system_config: CBCTSystemConfig) -> dict:
+    """Keyword arguments of ``generate_spectral_data`` for a system configuration."""
+    physics = system_config.physics
+    return dict(
+        kvp=physics.kv,
+        mAs=physics.mAs,
+        sdd_mm=system_config.effective_source_detector_distance,
+        inherent_filtration_al_mm=physics.inherent_filtration_al_mm,
+        filtration_material=physics.filtration_material,
+        filtration_mm=physics.filtration_mm,
+        target_angle=14.0,
+    )
+
+
+@lru_cache(maxsize=8)
+def _mu_ref_water(settings: tuple) -> float:
+    return generate_spectral_data(**dict(settings)).mu_ref_water
+
+
+def attenuation_scale(system_config: CBCTSystemConfig) -> float:
+    """HU + 1000 per mm^-1 of attenuation, as the projector converts the CT (water -> 1000).
+
+    Monochromatic projection uses the fixed 53220; polychromatic projection uses
+    water at the spectrum's reference energy, mu = mu_ref_water(E0) [cm^-1] / 10.
+    """
+    if not system_config.physics.polychromatic:
+        return 53220.0
+    return 10000.0 / _mu_ref_water(tuple(spectral_settings(system_config).items()))

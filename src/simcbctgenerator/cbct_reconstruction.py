@@ -27,6 +27,7 @@ import numpy as np
 import logging
 from simcbctgenerator.utils import log_time
 from simcbctgenerator.utils.config import CBCTSystemConfig
+from simcbctgenerator.utils.physics_config import attenuation_scale
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +151,8 @@ class SyntheticCBCTReconstruction:
         self.geometry.Update()
 
     def correct_and_crop(self, recon: sitk.Image):
-        recon = sitk.Multiply(recon, UINT16_MAX)
+        # Invert the projector's HU -> attenuation conversion, so water reads 0 HU.
+        recon = sitk.Multiply(recon, attenuation_scale(self.system_config))
         recon = sitk.Add(recon, -1000.0)
         recon = sitk.Clamp(recon, lowerBound=-1000.0, upperBound=3071.0, outputPixelType=sitk.sitkFloat32)
         recon = sitk.Cast(recon, sitk.sitkInt16)
@@ -196,6 +198,8 @@ class SyntheticCBCTReconstruction:
 
         projReader = rtk.ProjectionsReader[self.CPUImageType].New()
         projReader.SetFileNames(files)
+        # Frames place the open beam at saturation_factor * 65535 (clipped to 65535), so that is I0.
+        projReader.SetI0(self.system_config.physics.saturation_factor * UINT16_MAX)
         projReader.SetSpacing((self.system_config.pixel_size[0], self.system_config.pixel_size[1], 1))
         projReader.SetOrigin((-0.5*(self.system_config.detector_pixels_w-1) * self.system_config.pixel_size[0],
                               -0.5*(self.system_config.detector_pixels_h-1) * self.system_config.pixel_size[1],

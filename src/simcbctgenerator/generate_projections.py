@@ -24,7 +24,7 @@ from simcbctgenerator.projector.nanodrr import NanoProjector
 import SimpleITK as sitk
 from simcbctgenerator.utils.config import CBCTSystemConfig
 from simcbctgenerator.utils.math import expit
-from simcbctgenerator.utils.physics_config import photon_flux, generate_spectral_data
+from simcbctgenerator.utils.physics_config import photon_flux, generate_spectral_data, spectral_settings
 import numpy as np
 from tqdm import tqdm
 import logging
@@ -85,15 +85,7 @@ class DRRGenerator:
         spectral = None
         if physics.polychromatic or self.qmc_scatter:
             logger.info('Generating spectral data...')
-            spectral = generate_spectral_data(
-                kvp=self.system_config.physics.kv,
-                mAs=self.system_config.physics.mAs,
-                sdd_mm=self.system_config.effective_source_detector_distance,
-                inherent_filtration_al_mm=self.system_config.physics.inherent_filtration_al_mm,
-                filtration_material=self.system_config.physics.filtration_material,
-                filtration_mm=self.system_config.physics.filtration_mm,
-                target_angle=14.0,
-            )
+            spectral = generate_spectral_data(**spectral_settings(self.system_config))
         self.spectral_data = spectral if physics.polychromatic else None
         self.scatter_spectral = spectral
 
