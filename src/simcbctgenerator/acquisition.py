@@ -126,7 +126,7 @@ class BeamProfile(nn.Module):
         if x.ndim != 1 or not x.numel() or not torch.isfinite(x).all() or rows < 1:
             raise ValueError("x_mm must be a finite vector and rows positive")
         if (
-            kind not in ("gaussian", "double_sigmoid")
+            kind not in ("gaussian", "double_sigmoid", "flat")
             or floor < 0
             or not 0 <= ds_Afloor <= 1
         ):
@@ -182,6 +182,9 @@ class BeamProfile(nn.Module):
     def from_system_config(cls, config):
         """Build the legacy detector profile from a CBCTSystemConfig."""
         g = config.geometry
+        physics = getattr(config, "physics", None)
+        if getattr(physics, "beam_model", "parametric") == "physical":
+            return cls.physical(config)
         return cls.legacy(
             rows=g.detector_pixels_h,
             columns=g.detector_pixels_w,
@@ -199,6 +202,20 @@ class BeamProfile(nn.Module):
             ds_slope2=config.bp_ds_slope2,
         )
 
+    @classmethod
+    def physical(cls, config):
+        """Open field and bowtie from simcbctgenerator.beam, times bp_amplitude."""
+        from simcbctgenerator.beam import column_beam
+        from simcbctgenerator.utils.physics_config import cached_spectral_data
+
+        g = config.geometry
+        flat = cls.legacy(rows=g.detector_pixels_h, columns=g.detector_pixels_w, pixel_size_mm=config.pixel_size[0],
+                          offset_mm=g.detector_offset, amplitude=config.bp_amplitude, kind="flat")
+        energies = cached_spectral_data(config).energies_kev
+        profile, _ = column_beam(config, flat.x_mm.numpy(), energies)
+        return cls(flat.x_mm, g.detector_pixels_h, amplitude=config.bp_amplitude, kind="flat",
+                   measured=(flat.x_mm, torch.as_tensor(profile)))
+
     def bowtie(self):
         """The bowtie factor alone (rows, columns), 1 everywhere without a measured profile."""
         factor = self.measured if hasattr(self, "measured") else torch.ones_like(self.x_mm)
@@ -206,7 +223,9 @@ class BeamProfile(nn.Module):
         return factor[None].expand(self.rows // self.binning, -1)
 
     def forward(self):
-        if self.kind == "gaussian":
+        if self.kind == "flat":
+            profile = self.log_amplitude.exp() * torch.ones_like(self.x_mm)
+        elif self.kind == "gaussian":
             profile = torch.maximum(
                 self.log_amplitude.exp()
                 * torch.exp(-self.x_mm.square() / (2 * self.log_std.exp().square())),

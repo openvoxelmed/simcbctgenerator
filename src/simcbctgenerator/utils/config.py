@@ -140,6 +140,14 @@ class PhysicsConfig(BaseModel):
     bowtie_spectral: bool = False
     # Detector weighting of the spectrum: "photon_counting" or "energy_integrating" (CsI panel).
     detector_response: Literal["photon_counting", "energy_integrating"] = "photon_counting"
+    csi_mm: float = 0.6  # CsI thickness for the energy-integrating response
+    anode_angle: float = 14.0  # spekpy anode (target) angle [deg]
+    # Beam profile and per-pixel spectrum: "parametric" = bp_* profile (and bp_file / bowtie_spectral);
+    # "physical" = simcbctgenerator.beam (anode heel, oblique filtration, bowtie_poly, CsI), see
+    # physics_config.ELEKTA_XVI_PHYSICAL_BEAM for fitted values.
+    beam_model: Literal["parametric", "physical"] = "parametric"
+    heel_direction: int = 1  # sign of spekpy's anode-cathode x along the panel offset from the central ray
+    bowtie_poly: Optional[List[float]] = None  # Al [mm] vs x at the isocentre [units of 100 mm], np.polyval order
 
     # Detector gain: compensates for per-vendor differences in pixel area,
     # DQE, and scintillator efficiency so that simulated noise levels match

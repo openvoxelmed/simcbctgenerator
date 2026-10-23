@@ -99,6 +99,20 @@ def save_physics_config(config: PhysicsConfig, json_path: Path) -> None:
         json.dump(config.model_dump(), f, indent=4)
 
 
+# Physical beam fitted to the F0/F1 floods (small/medium/large FOV, 70-120 kV) and flexmaps of
+# one Elekta XVI system (2025-04): open-field shapes to 1.4 %, bowtie to < 0.1 mm Al. Use with
+# CBCTSystemConfig.with_physics(**ELEKTA_XVI_PHYSICAL_BEAM, polychromatic=True).
+ELEKTA_XVI_PHYSICAL_BEAM = dict(
+    beam_model="physical",
+    detector_response="energy_integrating",
+    anode_angle=16.0,
+    heel_direction=1,
+    csi_mm=0.8,
+    filtration_mm=12.0,
+    bowtie_poly=[-0.17387266, -0.41692096, 0.1695613, 0.77748398, 6.15612032, -0.51537868, -0.00195878],
+)
+
+
 # Manufacturer-specific default parameters
 MANUFACTURER_DEFAULTS = {
     'elekta': {
@@ -470,14 +484,24 @@ def spectral_settings(system_config: CBCTSystemConfig) -> dict:
         inherent_filtration_al_mm=physics.inherent_filtration_al_mm,
         filtration_material=physics.filtration_material,
         filtration_mm=physics.filtration_mm,
-        target_angle=14.0,
+        target_angle=physics.anode_angle,
         detector=physics.detector_response,
+        csi_mm=physics.csi_mm,
     )
 
 
 @lru_cache(maxsize=8)
+def _spectral_data(settings: tuple) -> SpectralData:
+    return generate_spectral_data(**dict(settings))
+
+
+def cached_spectral_data(system_config: CBCTSystemConfig) -> SpectralData:
+    """``generate_spectral_data`` for a system configuration, computed once per setting."""
+    return _spectral_data(tuple(spectral_settings(system_config).items()))
+
+
 def _mu_ref_water(settings: tuple) -> float:
-    return generate_spectral_data(**dict(settings)).mu_ref_water
+    return _spectral_data(settings).mu_ref_water
 
 
 def attenuation_scale(system_config: CBCTSystemConfig) -> float:

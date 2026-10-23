@@ -94,3 +94,23 @@ def test_pixel_spectrum_reduces_to_the_global_spectrum():
     kwargs = dict(sdd=1000, spectral_data=spectrum, T1=0.01, T2=0.03)
     torch.testing.assert_close(NanoProjector(volume, world_from_ijk, pixel_spectrum=pixel, **kwargs).project(view),
                                NanoProjector(volume, world_from_ijk, **kwargs).project(view))
+
+
+def test_physical_beam_matches_the_central_spectrum_and_hardens_off_axis():
+    from simcbctgenerator.acquisition import BeamProfile
+    from simcbctgenerator.beam import column_beam
+    from simcbctgenerator.utils.config import CBCTSystemConfig, Vendor
+    from simcbctgenerator.utils.physics_config import ELEKTA_XVI_PHYSICAL_BEAM, cached_spectral_data
+
+    config = (CBCTSystemConfig.for_vendor(Vendor.ELEKTA).with_geometry(detector_pixels_h=64, detector_pixels_w=128)
+              .with_physics(**ELEKTA_XVI_PHYSICAL_BEAM, polychromatic=True))
+    beam = BeamProfile.from_system_config(config)
+    profile = beam()[0].numpy() / beam()[0].numpy().max()
+    spectral = cached_spectral_data(config)
+    _, weights = column_beam(config, beam.x_mm.numpy(), spectral.energies_kev)
+    energies = np.array(spectral.energies_kev)
+    np.testing.assert_allclose(weights.sum(1), 1.0, rtol=1e-6)
+    central = np.argmin(np.abs(beam.x_mm.numpy()))
+    assert abs((weights[central] * energies).sum() - (np.array(spectral.spectrum) * energies).sum()) < 0.3
+    assert (weights[0] * energies).sum() > (weights[central] * energies).sum() + 5  # bowtie hardens the far edge
+    assert 0.10 < profile[0] < 0.15 and profile.max() == 1.0  # measured F1 flood: 0.124 at the far edge

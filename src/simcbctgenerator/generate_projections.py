@@ -146,7 +146,13 @@ class DRRGenerator:
 
         self.acquisition.to(self.density.device)
         pixel_spectrum = None
-        if self.spectral_data is not None and self.system_config.physics.bowtie_spectral:
+        physics = self.system_config.physics
+        if self.spectral_data is not None and physics.beam_model == "physical":
+            from simcbctgenerator.beam import column_beam
+            _, weights = column_beam(self.system_config, self.acquisition.beam.x_mm.cpu().numpy(), self.spectral_data.energies_kev)
+            pixel_spectrum = torch.as_tensor(weights.T, dtype=torch.float32, device=self.density.device)[:, None, :]
+            pixel_spectrum = pixel_spectrum.expand(-1, self.system_config.geometry.detector_pixels_h, -1)
+        elif self.spectral_data is not None and physics.bowtie_spectral:
             pixel_spectrum = bowtie_spectrum(self.spectral_data, self.acquisition.beam.bowtie().detach())
         self.projector = NanoProjector(
             self.density,
