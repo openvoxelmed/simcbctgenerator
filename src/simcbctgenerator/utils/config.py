@@ -138,6 +138,8 @@ class PhysicsConfig(BaseModel):
     # Spectral bowtie: read the beam profile as the transmission of an aluminium bowtie and
     # harden each pixel's spectrum accordingly (polychromatic only; the intensity is unchanged).
     bowtie_spectral: bool = False
+    # Detector weighting of the spectrum: "photon_counting" or "energy_integrating" (CsI panel).
+    detector_response: Literal["photon_counting", "energy_integrating"] = "photon_counting"
 
     # Detector gain: compensates for per-vendor differences in pixel area,
     # DQE, and scintillator efficiency so that simulated noise levels match

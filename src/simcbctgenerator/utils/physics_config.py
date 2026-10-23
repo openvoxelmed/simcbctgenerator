@@ -363,6 +363,8 @@ def generate_spectral_data(
     target_angle: float = 14.0,
     dk: float = 1.0,
     ref_energy_kev: Optional[float] = None,
+    detector: str = "photon_counting",
+    csi_mm: float = 0.6,
 ) -> SpectralData:
     """Generate spectral tables for the polychromatic kernel.
 
@@ -389,6 +391,9 @@ def generate_spectral_data(
         Energy bin width [keV].
     ref_energy_kev : float or None
         Reference energy E0 [keV].  *None* → spectrum-weighted mean.
+    detector : "photon_counting" or "energy_integrating"
+        Weighting of the detected signal: photon counts, or deposited energy in a
+        ``csi_mm`` CsI scintillator, s_k * E_k * (1 - exp(-mu_CsI(E_k) d)).
 
     Returns
     -------
@@ -406,6 +411,12 @@ def generate_spectral_data(
 
     energies_kev = s.get_k()
     spectrum_raw = s.get_spk()
+    if detector == "energy_integrating":
+        import xraydb
+        mu_csi = np.array([xraydb.material_mu("CsI", 1000.0 * e, density=4.51) for e in energies_kev]) / 10.0  # mm^-1
+        spectrum_raw = spectrum_raw * energies_kev * (1.0 - np.exp(-mu_csi * csi_mm))
+    elif detector != "photon_counting":
+        raise ValueError(f"unknown detector response {detector!r}")
     num_bins = len(energies_kev)
 
     spectrum_sum = spectrum_raw.sum()
@@ -460,6 +471,7 @@ def spectral_settings(system_config: CBCTSystemConfig) -> dict:
         filtration_material=physics.filtration_material,
         filtration_mm=physics.filtration_mm,
         target_angle=14.0,
+        detector=physics.detector_response,
     )
 
 
