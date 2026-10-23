@@ -55,69 +55,11 @@ For fitting against projections, use the example below.
 
 ## Differentiable projection fitting
 
-For camera-pose and motion optimization from projections of the real thorax CT:
-
-```bash
-uv run --extra motion python examples/api_differentiable_projector_example.py
-```
-
-This fits motion amplitudes through nearest-neighbour projections and saves
-target, initial, and fitted projections plus CTs and a loss summary under
-`examples/output/api_differentiable_projector/`. For the optional camera-pose
-experiment, explicitly pass `--fit-pose --interpolation linear`. Nearest gather
-has CT gradients but no pose autograd connection. CuPy prepares anatomy once;
-the projector and optimization use PyTorch. See the
-[projector guide](../docs/api/differentiable-projector.md) for tensor conventions
-and the optional `--compile` flag.
-
-To reproduce the CUDA/PyTorch nearest-neighbour comparison and gradient tests:
-
-```bash
-uv run --extra evaluation python examples/validate_projector_nearest.py --compile
-```
-
-Results are written to `examples/output/projector_nearest_validation/`.
-Open `comparison_0.1mm.png` or `comparison_compiled_0.1mm.png` for the four-view
-CUDA/PyTorch comparison and magnified difference maps. `report.json` includes
-synchronized forward timings for CUDA, eager PyTorch, compiled PyTorch, and the
-replacement simulation adapter; `ct_reference_resampled.mha` stores the actual CT
-used. Use `--detector-scale 4 --steps-mm 0.1` for a 256×320 detector comparison.
-
-The simulation pipeline uses the original CUDA implementation in
-`simcbctgenerator.projector.legacy`; compiled tensor projection remains optional
-because it was slower at larger detector sizes.
-
-![Legacy CUDA versus compiled PyTorch, including signed differences](../docs/assets/projector/compiled_vs_cuda.png)
-
-To benchmark the **original CUDA texture kernel directly through PyTorch**:
-
-```bash
-uv run --extra evaluation --extra cuda-projector python examples/benchmark_torch_cuda_projector.py --spacing-mm 0 --detector-scales 4 16 --repeats 50 --output-dir examples/output/torch_cuda_forward_native_ct
-```
-
-This checks bitwise equality, texture updates, and synchronized forward timings.
-PNG comparisons, arrays, the reference CT, and `report.json` are saved in the
-output directory. The binding builds with `nvcc` and Ninja. Add `--autograd` to
-also time forward calls with CT and camera gradients enabled.
-
-![Original kernel through CuPy versus PyTorch, zero difference](../docs/assets/projector/native_cuda_vs_cupy.png)
-
-For **nearest CUDA forward, exact CT backward, and a trilinear camera surrogate**:
-
-```bash
-uv run --extra evaluation --extra cuda-projector python examples/api_native_projector_fitting.py
-```
-
-This fits camera pose and motion separately on the real thorax CT. Outputs in
-`examples/output/native_projector_fitting/` include projection comparisons,
-loss curves, fitted motion fields, reference/deformed CTs, and the target CT
-resampled into reference space. Camera image alignment improves without full
-recovery of all six pose parameters; the report includes parameter errors as
-well as image losses. The existing simulation pipeline remains on legacy CUDA.
-
-![Nearest-forward pose fitting](../docs/assets/projector/native_pose_fit.png)
-
-![Nearest-forward motion fitting](../docs/assets/projector/native_motion_fit.png)
+Projections are rendered with [nanodrr](https://github.com/eigenvivek/nanodrr)
+(trilinear, `n_samples` per ray), which differentiates both the CT and the
+camera pose. `ProjectionFitter` fits camera poses or a dense motion field to
+supplied projections; see the pipeline and animation examples below and the
+[projector guide](../docs/api/differentiable-projector.md).
 
 ## Reconstruction
 
@@ -179,7 +121,7 @@ optimization or `--mode motion` for a smooth dense displacement field with fixed
 cameras. All views in a motion fit must depict the same phase.
 
 ```bash
-uv run --extra evaluation --extra cuda-projector python examples/api_projection_fitting_pipeline.py \
+uv run --extra evaluation python examples/api_projection_fitting_pipeline.py \
   --ct ct_reference.mha --projections projections.mha --geometry geometry.npz \
   --mode motion --moving-ct ct_moving.mha --output-dir output/motion_fit
 ```
@@ -190,16 +132,14 @@ moving CT must share the reference grid and is used only for resampling, not
 fitting. Outputs include a projection comparison plot, fitted cameras, fields,
 reference/deformed CTs and the moving CT resampled into reference space.
 Without a moving CT, the resampled output is labelled as a fitted-CT round trip.
-The native projector example above exports compatible inputs from the real
-thorax CT, including both true and perturbed geometry NPZ files.
 
 ### White-background lung fitting animations
 
 Two separate presentation demos use the real thorax CT and its lung label:
 
 ```bash
-uv run --extra evaluation --extra cuda-projector python examples/animate_projector_fitting.py
-uv run --extra evaluation --extra cuda-projector python examples/animate_motion_fitting.py
+uv run --extra evaluation python examples/animate_projector_fitting.py
+uv run --extra evaluation python examples/animate_motion_fitting.py
 ```
 
 Both produce a 1600×900 looping GIF with translucent lungs and a faint reference-body outline,

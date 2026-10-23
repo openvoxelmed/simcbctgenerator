@@ -38,7 +38,7 @@ nav:
           - Advanced Configuration: api/advanced-configuration.md
           - Differentiable Motion: api/differentiable-motion.md
           - Differentiable Pelvis Motion: api/differentiable-pelvis.md
-          - Differentiable Projector: api/differentiable-projector.md
+          - Projector: api/differentiable-projector.md
           - Beam, Scatter and Noise: api/acquisition.md
           - Patient: api/patient.md
 

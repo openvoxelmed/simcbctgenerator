@@ -64,7 +64,7 @@ def load_scene(args):
     intrinsics = mu.new_tensor(
         [[[1000 * n / 700, 0, n / 2], [0, 1000 * n / 700, n / 2], [0, 0, 1]]]
     )
-    fitter = ProjectionFitter(mu, volume, intrinsics, (n, n), step=0.1)
+    fitter = ProjectionFitter(mu, volume, intrinsics, (n, n))
     # Mesh only the supplied lung label, with a closed surface at image boundaries.
     lung = sitk.GetArrayFromImage(masks["lung"]).astype(np.float32)
     vertices, faces, _, _ = marching_cubes(np.pad(lung, 1), level=0.5, step_size=2)

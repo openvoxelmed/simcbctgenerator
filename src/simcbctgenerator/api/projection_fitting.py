@@ -16,7 +16,7 @@
 # limitations under the License.
 ###############################################################################
 
-"""File-based camera and dense motion fitting with the native CUDA projector."""
+"""File-based camera and dense motion fitting with the nanodrr projector."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class ProjectionFittingPipeline(BaseModel):
     """
 
     steps: int = Field(default=200, gt=0)
-    step_mm: float = Field(default=0.1, gt=0)
+    n_samples: int = Field(default=500, ge=2)
     translation_lr: float = Field(default=0.1, gt=0)
     rotation_lr: float = Field(default=0.001, gt=0)
     motion_lr: float = Field(default=0.1, gt=0)
@@ -149,7 +149,7 @@ class ProjectionFittingPipeline(BaseModel):
         if target.ndim != 3:
             raise ValueError("projections must be a (views,rows,columns) stack")
         fitter = ProjectionFitter(
-            mu, volume, intrinsics, target.shape[1:], step=self.step_mm
+            mu, volume, intrinsics, target.shape[1:], n_samples=self.n_samples
         )
         if mode == "pose":
             result = fitter.fit_pose(
@@ -177,8 +177,7 @@ class ProjectionFittingPipeline(BaseModel):
             "projection_mse": result.projection_losses,
             "objective": result.objective_losses,
             "settings": self.model_dump(),
-            "forward": "CUDA nearest",
-            "camera_backward": "trilinear surrogate",
+            "projector": "nanodrr trilinear",
         }
         if mode == "motion":
             with torch.no_grad():

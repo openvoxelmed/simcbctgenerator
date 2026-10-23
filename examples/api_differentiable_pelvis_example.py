@@ -1,4 +1,4 @@
-"""Fit pelvic motion amplitude from controlled native CUDA projections.
+"""Fit pelvic motion amplitude from controlled nanodrr projections.
 
 Uses a supplied pelvic CT and bowel surrogate (or automatic segmentation).
 Measured CBCT projections are not used in this controlled gradient validation.
@@ -23,7 +23,7 @@ from momo.differentiable import (
     jacobian_determinant, compose_displacements, invert_displacement,
 )
 from simcbctgenerator.projector import Volume, attenuation_from_hu
-from simcbctgenerator.projector.torch_cuda import CudaProjector, prepare_differentiable_geometry
+from simcbctgenerator.projector.fitting import ProjectionFitter
 
 
 def main():
@@ -70,17 +70,12 @@ def main():
     reference = attenuation_from_hu(torch.from_numpy(sitk.GetArrayFromImage(ct)).cuda())[None, None]
     poses, intrinsics = camera_geometry(ct, 64, 'cuda')
     volume_geometry = Volume.from_sitk(ct, reference[0,0].cpu().numpy())
-    packed = [prepare_differentiable_geometry(volume_geometry, p, k) for p,k in zip(poses,intrinsics,strict=True)]
-    native = CudaProjector(reference[0,0], step=1.0, max_ray_length_mm=1600)
+    fitter = ProjectionFitter(reference[0,0], volume_geometry, intrinsics, (64,64))
     phases = [0.15, 0.3, 0.7, 0.85]
 
     def render(model):
-        views = []
-        for phase in phases:
-            moving = model.warp(reference, phase, padding_mode='zeros')[0,0].contiguous()
-            native.update_volume(moving)
-            views.extend(native.project(g, (64,64)) for g in packed)
-        return torch.stack(views)
+        return torch.cat([fitter.project(model.warp(reference, phase, padding_mode='zeros')[0,0], poses)
+                          for phase in phases])
 
     with torch.no_grad():
         target = render(known)

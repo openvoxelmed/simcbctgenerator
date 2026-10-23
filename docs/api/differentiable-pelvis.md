@@ -43,10 +43,10 @@ is unchanged. Image grids and field conventions must not be mixed.
 
 ## Fit motion
 
-For projection fitting, use `model.warp` followed by the existing
-`CudaProjector`, then backpropagate the projection loss. Geometry and CT can be
-held fixed while optimizing selected motion parameters. The native projector's
-exact voxel adjoint propagates through the CT warp to the pelvis parameters.
+For projection fitting, use `model.warp` followed by `ProjectionFitter.project`
+(nanodrr), then backpropagate the projection loss. Geometry and CT can be held
+fixed while optimizing selected motion parameters; nanodrr's CT gradient
+propagates through the CT warp to the pelvis parameters.
 
 For fitting supplied displacement fields, the shared `fit_patient_motion`,
 `motion_loss`, `anatomical_region_masks`, and checkpoint APIs accept this model.
@@ -55,7 +55,7 @@ Checkpoints reject incompatible reference phases or model types.
 `simcbct-recon.FixedMotionOperator.from_model` also accepts the model directly.
 
 ```bash
-uv run --extra segmentation --extra evaluation --extra cuda-projector \
+uv run --extra segmentation --extra evaluation \
   python examples/api_differentiable_pelvis_example.py \
   --ct /path/to/pelvic_ct.mha --surrogate /path/to/bowel_mask.mha
 ```

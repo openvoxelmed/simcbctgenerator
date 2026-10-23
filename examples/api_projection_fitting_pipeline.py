@@ -88,11 +88,11 @@ def main():
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--moving-ct", help="Optional moving CT on the reference grid")
     parser.add_argument("--steps", type=int, default=200)
-    parser.add_argument("--step-mm", type=float, default=0.1)
+    parser.add_argument("--n-samples", type=int, default=500)
     parser.add_argument("--smoothness", type=float, default=0.01)
     args = parser.parse_args()
     pipeline = ProjectionFittingPipeline(
-        steps=args.steps, step_mm=args.step_mm, smoothness=args.smoothness
+        steps=args.steps, n_samples=args.n_samples, smoothness=args.smoothness
     )
     result = pipeline.run(
         args.ct,

@@ -6,6 +6,16 @@ from nanodrr.data import Subject
 from nanodrr.drr import DRR
 
 
+def subject(image, world_from_ijk, ijk_from_world):
+    """nanodrr Subject for a ZYX attenuation tensor (mm^-1); gradients reach ``image``."""
+    image = image[None, None]
+    return Subject(
+        image, image.new_zeros(1, 1, 1, 1, 1), world_from_ijk, ijk_from_world,
+        Subject._make_voxel_to_grid(image.shape).to(image.device), image.new_zeros(3),
+        max_label=0, convert_to_mu=False,
+    )
+
+
 class NanoProjector:
     """Line integrals of a ZYX attenuation volume (mm^-1), one camera at a time.
 
@@ -31,21 +41,14 @@ class NanoProjector:
         self._drr, self._intrinsic = None, None
         self.update_volume(volume)
 
-    def _subject(self, image):
-        image = image[None, None]
-        return Subject(
-            image, image.new_zeros(1, 1, 1, 1, 1), self.world_from_ijk, self.ijk_from_world,
-            Subject._make_voxel_to_grid(image.shape).to(image.device), image.new_zeros(3),
-            max_label=0, convert_to_mu=False,
-        )
-
     def update_volume(self, volume):
         """Render a new ZYX attenuation volume from now on (no copy)."""
         if self.spectrum is None:
-            self.subjects = [self._subject(volume)]
+            images = [volume]
         else:
             bone = ((volume - self.T1) / (self.T2 - self.T1)).clamp(0, 1)
-            self.subjects = [self._subject(volume * (1 - bone)), self._subject(volume * bone)]
+            images = [volume * (1 - bone), volume * bone]
+        self.subjects = [subject(image, self.world_from_ijk, self.ijk_from_world) for image in images]
 
     def project(self, camera):
         """Line integrals ``(H, W)`` for a ``CameraProjection``."""

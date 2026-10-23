@@ -1,4 +1,4 @@
-"""Fit native nearest-forward projections to log-attenuation observations."""
+"""Fit nanodrr projections to log-attenuation observations."""
 
 from __future__ import annotations
 
@@ -7,12 +7,16 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from nanodrr.drr import DRR
 from torch import Tensor
 
 from momo.field_operations import smoothness_energy, warp_volume
 from .differentiable import CameraPose
-from .torch_cuda import CudaProjector, prepare_differentiable_geometry
+from .nanodrr import subject
 from .volume import Volume
+
+# nanodrr clips every ray to the volume, so the detector only has to lie beyond it.
+DETECTOR_DISTANCE_MM = 1e4
 
 
 @dataclass
@@ -31,7 +35,8 @@ class ProjectionFitter:
     attenuation: CUDA float32 (D,H,W), mm^-1. volume: physical XYZ Volume.
     intrinsics: (V,3,3); cameras: (V,4,4), camera-to-world in LPS mm.
     Targets and predictions: (V,Hdet,Wdet), log attenuation, not raw counts.
-    Camera backward uses the trilinear surrogate; forward stays nearest.
+    Rendering is nanodrr's trilinear ray march with ``n_samples`` per ray, and
+    its exact CT and camera gradients.
     """
 
     def __init__(
@@ -41,31 +46,26 @@ class ProjectionFitter:
         intrinsics: Tensor,
         detector_shape: tuple[int, int],
         *,
-        step: float = 0.1,
+        n_samples: int = 500,
     ) -> None:
         assert intrinsics.ndim == 3 and intrinsics.shape[1:] == (3, 3)
         self.attenuation = attenuation.detach().contiguous()
         self.volume = volume
         self.intrinsics = intrinsics.detach()
         self.detector_shape = tuple(detector_shape)
-        self.native = CudaProjector(
-            self.attenuation, step=step, pose_gradient="trilinear"
-        )
+        self.n_samples = n_samples
+        affine = torch.as_tensor(volume.world_from_ijk.data, dtype=torch.float64)
+        self.world_from_ijk = affine.float().to(attenuation.device)
+        self.ijk_from_world = affine.inverse().float().to(attenuation.device)
+        k_inv = torch.linalg.inv(self.intrinsics.double()).float()
+        sdd = k_inv.new_full((len(k_inv),), DETECTOR_DISTANCE_MM)
+        self.drr = DRR(k_inv, sdd, *self.detector_shape)
 
     def project(self, attenuation: Tensor, camera_to_world: Tensor) -> Tensor:
         """Differentiable rendering, also usable with a caller's optimizer/model."""
         assert camera_to_world.shape == (len(self.intrinsics), 4, 4)
-        if attenuation is not self.native.volume:
-            self.native.update_volume(attenuation.contiguous())
-        return torch.stack(
-            [
-                self.native.project(
-                    prepare_differentiable_geometry(self.volume, camera, intrinsic),
-                    self.detector_shape,
-                )
-                for camera, intrinsic in zip(camera_to_world, self.intrinsics)
-            ]
-        )
+        scene = subject(attenuation, self.world_from_ijk, self.ijk_from_world)
+        return self.drr(scene, camera_to_world.float(), n_samples=self.n_samples)[:, 0]
 
     def _fit(
         self,

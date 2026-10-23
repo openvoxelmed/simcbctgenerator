@@ -1,18 +1,17 @@
-"""CUDA simulation and differentiable PyTorch projection APIs."""
+"""CBCT geometry and nanodrr projection."""
 
 from . import geometry as geo
-from .legacy import Projector
 from .device import CBCT, Device
-from .differentiable import CameraPose, TorchProjector
+from .differentiable import CameraPose
+from .nanodrr import NanoProjector
 from .volume import Volume, attenuation_from_hu
 
 __all__ = [
-    "Projector",
+    "NanoProjector",
     "Volume",
     "Device",
     "CBCT",
     "geo",
-    "TorchProjector",
     "CameraPose",
     "attenuation_from_hu",
 ]

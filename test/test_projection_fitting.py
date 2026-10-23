@@ -59,7 +59,7 @@ def scene(tmp_path_factory):
     intrinsics = torch.tensor(
         np.stack([v.intrinsic.data for v in views]), device="cuda", dtype=torch.float32
     )
-    fitter = ProjectionFitter(mu, volume, intrinsics, (32, 32), step=0.5)
+    fitter = ProjectionFitter(mu, volume, intrinsics, (32, 32))
     np.savez(
         path / "geometry.npz",
         camera_to_world=cameras.cpu().numpy(),
@@ -110,7 +110,7 @@ def test_pipeline_reduces_loss_and_saves_physical_outputs(scene, tmp_path, mode)
             camera_to_world=pose().detach().cpu().numpy(),
             intrinsics=fitter.intrinsics.cpu().numpy(),
         )
-    result = ProjectionFittingPipeline(steps=60, step_mm=0.5).run(
+    result = ProjectionFittingPipeline(steps=60).run(
         path / "ct.mha",
         path / f"{mode}.mha",
         geometry_path,
