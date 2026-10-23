@@ -32,6 +32,7 @@ from simcbctgenerator.utils import log_time
 from typing import TypeAlias
 import torch
 from simcbctgenerator.acquisition import SharedAcquisition
+from simcbctgenerator.scatter import QMCScatter
 
 FourDCTGenerator: TypeAlias = "FourDCTGenerator"
 
@@ -67,6 +68,8 @@ def double_sigmoid_profile(x, Afloor, edge1, slope1, edge2, slope2):
 class DRRGenerator:
     """Generator for Digitally Reconstructed Radiographs (DRRs) from CT volumes."""
 
+    scatter: QMCScatter | None = None  # set by set_projector when scatter_model == "qmc"
+
     def __init__(self, output_dir: Path, system_config: CBCTSystemConfig):
         self.system_config = system_config
         self.output_dir = output_dir
@@ -75,11 +78,14 @@ class DRRGenerator:
         self.delete_projections()
         self._define_scatter()
 
-        # Polychromatic spectral data (generated once, reused for all projections)
-        self.spectral_data = None
-        if self.system_config.physics.polychromatic:
-            logger.info('Generating spectral data for polychromatic projection...')
-            self.spectral_data = generate_spectral_data(
+        # Spectral data (generated once, reused for all projections): polychromatic
+        # projection uses it, and so does QMC scatter even for monochromatic projection.
+        physics = self.system_config.physics
+        self.qmc_scatter = physics.scatter_model == "qmc" and not physics.no_scatter
+        spectral = None
+        if physics.polychromatic or self.qmc_scatter:
+            logger.info('Generating spectral data...')
+            spectral = generate_spectral_data(
                 kvp=self.system_config.physics.kv,
                 mAs=self.system_config.physics.mAs,
                 sdd_mm=self.system_config.effective_source_detector_distance,
@@ -88,6 +94,8 @@ class DRRGenerator:
                 filtration_mm=self.system_config.physics.filtration_mm,
                 target_angle=14.0,
             )
+        self.spectral_data = spectral if physics.polychromatic else None
+        self.scatter_spectral = spectral
 
     def delete_projections(self):
         logger.info('delete projections...')
@@ -154,6 +162,18 @@ class DRRGenerator:
         )
         self.acquisition.to(self.density.device)
 
+        self.scatter, self._scatter_block = None, None
+        if self.qmc_scatter:
+            physics = self.system_config.physics
+            mu_ref = self.scatter_spectral.mu_ref_water
+            T1, T2 = (mu_ref * (t + 1000.0) / 10000.0 for t in (physics.T1, physics.T2))
+            # QMCScatter takes attenuation at the spectrum's reference energy (mm^-1).
+            self.scatter_scale = 1.0 if self.spectral_data is not None else mu_ref / 10.0 * 53.22
+            self.scatter = QMCScatter(
+                self.density * self.scatter_scale, self.lps_from_ijk.data, self.scatter_spectral, T1, T2,
+                photons=physics.scatter_photons, orders=physics.scatter_orders,
+            )
+
     def _drr_alpha(self, angle: float) -> float:
         """Map clinical gantry angle to DRR projector alpha.
 
@@ -175,6 +195,30 @@ class DRRGenerator:
         Returns:
             CUDA float32 line integrals (height, width)
         """
+        self._move_to(angle)
+        return self.projector.project(self.cbct.get_camera_projection())
+
+    @torch.no_grad()
+    def scatter_map(self, index: int) -> torch.Tensor:
+        """QMC scatter counts (height, width) for view ``index``.
+
+        One map is computed per block of ``scatter_view_step`` views, at the block's
+        middle angle, and reused for every view of the block (nearest angle).
+        """
+        step = self.system_config.physics.scatter_view_step
+        block = index // step
+        if self._scatter_block != block:
+            angles = self.system_config.effective_angles
+            self._move_to(angles[min(block * step + step // 2, len(angles) - 1)])
+            self._scatter = self.scatter(
+                self.cbct.get_camera_projection(), self.cbct.source_to_detector_distance,
+                self.acquisition.incident().detach(),
+            )
+            self._scatter_block = block
+        return self._scatter
+
+    def _move_to(self, angle: float):
+        """Place source and detector at a gantry angle (with per-angle XML offsets)."""
         alpha = self._drr_alpha(angle)
         # Get per-angle offsets by angle (not index) for proper XML geometry support
         if self.system_config.has_xml_geometry:
@@ -188,8 +232,6 @@ class DRRGenerator:
             )
         else:
             self.cbct.move_to(beta=90, alpha=alpha)
-
-        return self.projector.project(self.cbct.get_camera_projection())
 
     def convert_patient_volume(self, patient, origin=None):
         spacing = patient.ct_image.GetSpacing()
@@ -231,13 +273,17 @@ class DRRGenerator:
         self.incident_count = self.acquisition.incident().detach().numpy()
 
     def add_noise_and_scatter(self, proj: torch.Tensor, *, generator: torch.Generator | None = None,
-                              scatter_gradient: bool = True, noise_gradient: bool = True) -> torch.Tensor:
-        """Differentiable uint16-valued detector frame; open beam reads saturation_factor * 65535."""
+                              scatter_gradient: bool = True, noise_gradient: bool = True,
+                              scatter: torch.Tensor | None = None) -> torch.Tensor:
+        """Differentiable uint16-valued detector frame; open beam reads saturation_factor * 65535.
+
+        ``scatter`` (height, width) counts replace the flat scatter model, e.g. ``scatter_map(i)``.
+        """
         physics = self.system_config.physics
         return self.acquisition.detector_values(
             proj, saturation_factor=physics.saturation_factor,
             noise=not physics.no_noise, generator=generator,
-            scatter_gradient=scatter_gradient, noise_gradient=noise_gradient,
+            scatter_gradient=scatter_gradient, noise_gradient=noise_gradient, scatter=scatter,
         )
 
     @log_time(logger)
@@ -279,14 +325,18 @@ class DRRGenerator:
         for i, angle in enumerate(pbar := tqdm(self.system_config.effective_angles, desc=desc)):
             # Update volume with deformed CT if motion is enabled
             if ct_generator is not None:
-                self.projector.update_volume(torch.from_dlpack(ct_generator.generate_dynamic_4d_CT(i)))
+                volume = torch.from_dlpack(ct_generator.generate_dynamic_4d_CT(i))
+                self.projector.update_volume(volume)
+                if self.scatter is not None and i % self.system_config.physics.scatter_view_step == 0:
+                    self.scatter.update_volume(volume * self.scatter_scale)
 
             pbar.set_description(f'{desc} - angle: {angle:.1f}°')
 
             # Generate projection; RTK reads the uint16 frames with I0 = 65535
+            scatter = self.scatter_map(i) if self.scatter is not None else None
             line_integrals = self.create_projections(angle)
             with torch.no_grad():
-                frame = self.add_noise_and_scatter(line_integrals, generator=generator)
+                frame = self.add_noise_and_scatter(line_integrals, generator=generator, scatter=scatter)
             frame = frame.cpu().numpy().astype(np.uint16)
 
             # Save or collect projections

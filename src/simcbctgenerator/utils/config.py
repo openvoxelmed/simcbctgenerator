@@ -18,7 +18,7 @@
 
 from configparser import ConfigParser
 from enum import Enum, auto
-from typing import Any, Tuple, List, Optional, Union
+from typing import Any, Literal, Tuple, List, Optional, Union
 
 import numpy as np
 from pydantic import BaseModel, PrivateAttr, field_validator
@@ -144,6 +144,13 @@ class PhysicsConfig(BaseModel):
     # Execution parameters
     threads: int = 8  # CUDA threads
     max_block_index: int = 200  # CUDA block limit
+
+    # Scatter model: "flat" = spr x low-percentile primary, constant per view;
+    # "qmc" = quasi-Monte Carlo scatter through the CT (simcbctgenerator.scatter).
+    scatter_model: Literal["flat", "qmc"] = "flat"
+    scatter_view_step: int = 8  # qmc: one scatter map per block of views, reused by its neighbours
+    scatter_photons: int = 4096  # qmc: source photons per scatter map
+    scatter_orders: int = 5      # qmc: scatter orders traced per photon
 
     # Ablation flags — disable individual noise/scatter components
     no_scatter: bool = False  # Disable scatter simulation (SPR set to 0)

@@ -228,7 +228,8 @@ class SharedAcquisition(nn.Module):
     def incident(self):
         return (self.log_fluence.exp() * self.beam()).clamp_min(1e-6)
 
-    def components(self, line_integrals, *, scatter_gradient=True):
+    def components(self, line_integrals, *, scatter_gradient=True, scatter=None):
+        """Incident, primary and scatter counts; ``scatter`` (H,W) replaces the flat model."""
         if line_integrals.ndim != 2 or tuple(line_integrals.shape) != tuple(
             self.incident().shape
         ):
@@ -236,7 +237,9 @@ class SharedAcquisition(nn.Module):
         incident = self.incident().to(line_integrals)
         transmission = torch.exp(-line_integrals)
         primary = incident * transmission
-        if self.scatter_enabled:
+        if scatter is not None:
+            scatter = scatter.to(primary) if scatter_gradient else scatter.detach().to(primary)
+        elif self.scatter_enabled:
             attenuated = primary[transmission < 0.5]
             baseline = (
                 torch.quantile(attenuated, 0.05) if attenuated.numel() else incident
@@ -248,9 +251,9 @@ class SharedAcquisition(nn.Module):
             scatter = torch.zeros_like(incident)
         return incident, primary, torch.broadcast_to(scatter, primary.shape)
 
-    def mean_counts(self, line_integrals, *, scatter_gradient=True):
+    def mean_counts(self, line_integrals, *, scatter_gradient=True, scatter=None):
         _, primary, scatter = self.components(
-            line_integrals, scatter_gradient=scatter_gradient
+            line_integrals, scatter_gradient=scatter_gradient, scatter=scatter
         )
         return primary + scatter
 
@@ -267,9 +270,10 @@ class SharedAcquisition(nn.Module):
         noise_gradient=True,
         scatter_gradient=True,
         generator=None,
+        scatter=None,
     ):
         """Poisson counts; the switches choose whether scatter and noise carry gradients."""
-        mean = self.mean_counts(line_integrals, scatter_gradient=scatter_gradient)
+        mean = self.mean_counts(line_integrals, scatter_gradient=scatter_gradient, scatter=scatter)
         if not noise:
             return mean
         return sample_poisson(mean, noise_gradient=noise_gradient, generator=generator)
@@ -283,6 +287,7 @@ class SharedAcquisition(nn.Module):
         noise_gradient=True,
         scatter_gradient=True,
         generator=None,
+        scatter=None,
     ):
         """Differentiable uint16-valued detector frame for one view."""
         counts = self.sample_counts(
@@ -291,6 +296,7 @@ class SharedAcquisition(nn.Module):
             noise_gradient=noise_gradient,
             scatter_gradient=scatter_gradient,
             generator=generator,
+            scatter=scatter,
         )
         return to_uint16(counts, self.photons_per_unit(saturation_factor))
 
