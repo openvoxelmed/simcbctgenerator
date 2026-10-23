@@ -71,3 +71,26 @@ def test_update_volume_renders_the_new_volume():
     first = projector.project(view)
     projector.update_volume(2 * volume)
     torch.testing.assert_close(projector.project(view), 2 * first)
+
+
+def test_bowtie_spectrum_is_unchanged_on_axis_and_harder_off_axis():
+    from simcbctgenerator.utils.physics_config import bowtie_spectrum, generate_spectral_data
+
+    spectral = generate_spectral_data(kvp=120.0)
+    profile = torch.tensor([[1.0, 0.8, 0.3]], device="cuda")
+    weights = bowtie_spectrum(spectral, profile)
+    energies = torch.tensor(spectral.energies_kev, device="cuda")[:, None, None]
+    torch.testing.assert_close(weights.sum(0), torch.ones_like(profile))
+    torch.testing.assert_close(weights[:, 0, 0], torch.tensor(spectral.spectrum, device="cuda"), atol=1e-6, rtol=1e-4)
+    mean = (weights * energies).sum(0)[0]
+    assert mean[0] < mean[1] < mean[2]
+
+
+def test_pixel_spectrum_reduces_to_the_global_spectrum():
+    volume, world_from_ijk = blob()
+    view = camera(30)
+    spectrum = SimpleNamespace(spectrum=[0.3, 0.7], ratio_water=[1.4, 0.9], ratio_bone=[2.0, 0.8])
+    pixel = torch.tensor([0.3, 0.7], device="cuda")[:, None, None].expand(2, view.sensor_height, view.sensor_width)
+    kwargs = dict(sdd=1000, spectral_data=spectrum, T1=0.01, T2=0.03)
+    torch.testing.assert_close(NanoProjector(volume, world_from_ijk, pixel_spectrum=pixel, **kwargs).project(view),
+                               NanoProjector(volume, world_from_ijk, **kwargs).project(view))

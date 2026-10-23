@@ -24,9 +24,12 @@ class NanoProjector:
     ``T1`` and ``T2`` (density units, ``T2 > T1``), and the projection is
     ``-log sum_k s_k exp(-L_water r_water[k] - L_bone r_bone[k])`` as in the
     native polychromatic kernel. nanodrr samples trilinearly, ``n_samples`` per ray.
+    ``pixel_spectrum`` (bins, H, W) replaces s_k by a per-pixel normalised spectrum,
+    e.g. the beam hardened by a bowtie filter that varies across the panel.
     """
 
-    def __init__(self, volume, world_from_ijk, *, sdd, n_samples=500, spectral_data=None, T1=0.0, T2=0.0):
+    def __init__(self, volume, world_from_ijk, *, sdd, n_samples=500, spectral_data=None, T1=0.0, T2=0.0,
+                 pixel_spectrum=None):
         affine = torch.as_tensor(np.asarray(world_from_ijk), dtype=torch.float64)
         self.world_from_ijk = affine.float().to(volume.device)
         self.ijk_from_world = affine.inverse().float().to(volume.device)
@@ -38,6 +41,7 @@ class NanoProjector:
             self.spectrum = volume.new_tensor(
                 np.stack([spectral_data.spectrum, spectral_data.ratio_water, spectral_data.ratio_bone])
             )
+        self.pixel_spectrum = pixel_spectrum
         self._drr, self._intrinsic = None, None
         self.update_volume(volume)
 
@@ -62,6 +66,7 @@ class NanoProjector:
         if self.spectrum is None:
             return lines[0]
         transmission = torch.zeros_like(lines[0])
-        for weight, ratio_water, ratio_bone in self.spectrum.T:
+        weights = self.spectrum[0] if self.pixel_spectrum is None else self.pixel_spectrum
+        for weight, ratio_water, ratio_bone in zip(weights, *self.spectrum[1:]):
             transmission += weight * torch.exp(-(lines[0] * ratio_water + lines[1] * ratio_bone))
         return -transmission.clamp_min(1e-10).log()

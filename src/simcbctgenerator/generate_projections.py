@@ -24,7 +24,7 @@ from simcbctgenerator.projector.nanodrr import NanoProjector
 import SimpleITK as sitk
 from simcbctgenerator.utils.config import CBCTSystemConfig
 from simcbctgenerator.utils.math import expit
-from simcbctgenerator.utils.physics_config import photon_flux, generate_spectral_data, spectral_settings
+from simcbctgenerator.utils.physics_config import bowtie_spectrum, photon_flux, generate_spectral_data, spectral_settings
 import numpy as np
 from tqdm import tqdm
 import logging
@@ -144,6 +144,10 @@ class DRRGenerator:
             T1_density = mu_ref * (self.system_config.physics.T1 + 1000.0) / 10000.0
             T2_density = mu_ref * (self.system_config.physics.T2 + 1000.0) / 10000.0
 
+        self.acquisition.to(self.density.device)
+        pixel_spectrum = None
+        if self.spectral_data is not None and self.system_config.physics.bowtie_spectral:
+            pixel_spectrum = bowtie_spectrum(self.spectral_data, self.acquisition.beam().detach())
         self.projector = NanoProjector(
             self.density,
             self.lps_from_ijk.data,
@@ -151,8 +155,8 @@ class DRRGenerator:
             spectral_data=self.spectral_data,
             T1=T1_density,
             T2=T2_density,
+            pixel_spectrum=pixel_spectrum,
         )
-        self.acquisition.to(self.density.device)
 
         self.scatter, self._scatter_block = None, None
         if self.qmc_scatter:

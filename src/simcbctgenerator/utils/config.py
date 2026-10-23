@@ -134,6 +134,9 @@ class PhysicsConfig(BaseModel):
     polychromatic: bool = False  # Enable spectral beam-hardening simulation
     T1: float|None = 200.0   # Lower HU threshold: water -> bone transition start
     T2: float|None = 1500.0  # Upper HU threshold: water -> bone transition end
+    # Spectral bowtie: read the beam profile as the transmission of an aluminium bowtie and
+    # harden each pixel's spectrum accordingly (polychromatic only; the intensity is unchanged).
+    bowtie_spectral: bool = False
 
     # Detector gain: compensates for per-vendor differences in pixel area,
     # DQE, and scintillator efficiency so that simulated noise levels match

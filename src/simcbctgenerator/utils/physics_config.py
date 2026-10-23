@@ -477,3 +477,24 @@ def attenuation_scale(system_config: CBCTSystemConfig) -> float:
     if not system_config.physics.polychromatic:
         return 53220.0
     return 10000.0 / _mu_ref_water(tuple(spectral_settings(system_config).items()))
+
+
+def bowtie_spectrum(spectral: SpectralData, profile, material: str = "Al", density: float = 2.699):
+    """Per-pixel normalised spectrum ``(bins, H, W)`` behind a bowtie of ``material``.
+
+    ``profile`` is the bowtie's relative transmission (H, W) tensor. It is inverted to the
+    filter thickness t that transmits that fraction of the spectrum, and each pixel gets
+    ``s_k exp(-mu(E_k) t) / sum``: unchanged where the profile is 1, harder where it is lower.
+    """
+    import torch
+    import xraydb
+
+    weights = np.asarray(spectral.spectrum, dtype=np.float64)
+    mu = np.array([xraydb.material_mu(material, 1000 * e, density=density) for e in spectral.energies_kev]) / 10  # mm^-1
+    thickness = np.linspace(0, 100, 10001)
+    transmission = (weights[:, None] * np.exp(-mu[:, None] * thickness[None])).sum(0)  # decreasing
+    relative = profile.detach().double().cpu().numpy()
+    relative = relative / relative.max()
+    t = np.interp(relative, transmission[::-1], thickness[::-1])
+    filtered = weights[:, None, None] * np.exp(-mu[:, None, None] * t[None])
+    return torch.as_tensor(filtered / filtered.sum(0), dtype=torch.float32, device=profile.device)
