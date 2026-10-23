@@ -94,12 +94,14 @@ def read_xvi_beam_profile(path, panel_width_mm):
 
 
 class BeamProfile(nn.Module):
-    """The simulator's Gaussian/floor, normalized double-sigmoid or measured profile.
+    """The simulator's Gaussian/floor or normalized double-sigmoid profile, times an optional bowtie.
 
     x_mm is explicit to avoid guessing detector offsets or pixel conventions.
     legacy() preserves the simulator's inclusive linspace at detector edges.
-    ``measured`` = (positions_mm, values) is a relative transmission sampled along the
-    detector columns, e.g. an XVI beam profile (see ``read_xvi_beam_profile``).
+    The parametric profile is the open-field falloff (F0 flood). ``measured`` =
+    (positions_mm, values) is the bowtie's relative transmission along the detector
+    columns, e.g. an XVI beam profile = F1/F0 flood ratio (see ``read_xvi_beam_profile``);
+    the incident profile is their product.
     """
 
     def __init__(
@@ -124,8 +126,7 @@ class BeamProfile(nn.Module):
         if x.ndim != 1 or not x.numel() or not torch.isfinite(x).all() or rows < 1:
             raise ValueError("x_mm must be a finite vector and rows positive")
         if (
-            kind not in ("gaussian", "double_sigmoid", "measured")
-            or (kind == "measured") != (measured is not None)
+            kind not in ("gaussian", "double_sigmoid")
             or floor < 0
             or not 0 <= ds_Afloor <= 1
         ):
@@ -189,7 +190,7 @@ class BeamProfile(nn.Module):
             amplitude=config.bp_amplitude,
             std=config.bp_std,
             floor=config.bp_floor,
-            kind="measured" if getattr(config, "bp_file", None) else "double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
+            kind="double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
             measured=_measured_profile(config) if getattr(config, "bp_file", None) else None,
             ds_Afloor=config.bp_ds_Afloor,
             ds_edge1=config.bp_ds_edge1,
@@ -198,10 +199,14 @@ class BeamProfile(nn.Module):
             ds_slope2=config.bp_ds_slope2,
         )
 
+    def bowtie(self):
+        """The bowtie factor alone (rows, columns), 1 everywhere without a measured profile."""
+        factor = self.measured if hasattr(self, "measured") else torch.ones_like(self.x_mm)
+        factor = factor.reshape(-1, self.binning).mean(-1)
+        return factor[None].expand(self.rows // self.binning, -1)
+
     def forward(self):
-        if self.kind == "measured":
-            profile = self.log_amplitude.exp() * self.measured
-        elif self.kind == "gaussian":
+        if self.kind == "gaussian":
             profile = torch.maximum(
                 self.log_amplitude.exp()
                 * torch.exp(-self.x_mm.square() / (2 * self.log_std.exp().square())),
@@ -216,6 +221,8 @@ class BeamProfile(nn.Module):
                 * profile
                 / profile.max().clamp_min(torch.finfo(profile.dtype).tiny)
             )
+        if hasattr(self, "measured"):
+            profile = profile * self.measured
         profile = profile.reshape(-1, self.binning).mean(-1)
         return profile[None].expand(self.rows // self.binning, -1)
 

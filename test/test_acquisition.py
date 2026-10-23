@@ -326,9 +326,11 @@ def test_measured_profile_is_resampled_into_the_offset_frame(tmp_path):
     offset = 3.0
     from simcbctgenerator.acquisition import read_xvi_beam_profile
     positions, values = read_xvi_beam_profile(tmp_path / "profile.raw", panel_width_mm=40.0)
-    profile = BeamProfile(x_mm, 4, kind="measured", measured=(positions + offset, values))()
+    beam = BeamProfile(x_mm, 4, std=9.0, measured=(positions + offset, values))
     expected = np.interp((x_mm - offset).numpy(), positions, values / values.max())
-    np.testing.assert_allclose(profile[0].numpy(), expected, rtol=1e-6)
+    np.testing.assert_allclose(beam.bowtie()[0].numpy(), expected, rtol=1e-6)
+    open_field = BeamProfile(x_mm, 4, std=9.0)()
+    torch.testing.assert_close(beam(), open_field * beam.bowtie())  # incident = open field x bowtie
 
 
 def test_raw_clipping_spares_pixels_behind_the_bowtie():

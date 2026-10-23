@@ -104,7 +104,7 @@ class PhysicsConfig(BaseModel):
     bp_amplitude:float # Beam profile amplitude for response estimation
     bp_std: float # Beam profile standard deviation for response estimation
     bp_floor: float = 0.0  # Minimum beam profile value (floor). Non-zero for Varian half-bowtie edge.
-    bp_file: Optional[str] = None  # Measured beam profile (XVI BeamProfile_*.raw); replaces the parametric profile.
+    bp_file: Optional[str] = None  # Measured bowtie (XVI BeamProfile_*.raw = F1/F0); multiplies the open-field profile.
 
     # Double-sigmoid beam profile parameters (Varian only).
     # When bp_ds_slope1 != 0 the double sigmoid replaces the Gaussian + hard floor.
@@ -135,8 +135,8 @@ class PhysicsConfig(BaseModel):
     polychromatic: bool = False  # Enable spectral beam-hardening simulation
     T1: float|None = 200.0   # Lower HU threshold: water -> bone transition start
     T2: float|None = 1500.0  # Upper HU threshold: water -> bone transition end
-    # Spectral bowtie: read the beam profile as the transmission of an aluminium bowtie and
-    # harden each pixel's spectrum accordingly (polychromatic only; the intensity is unchanged).
+    # Spectral bowtie: read the bowtie factor (bp_file) as the transmission of an aluminium
+    # bowtie and harden each pixel's spectrum accordingly (polychromatic only).
     bowtie_spectral: bool = False
     # Detector weighting of the spectrum: "photon_counting" or "energy_integrating" (CsI panel).
     detector_response: Literal["photon_counting", "energy_integrating"] = "photon_counting"

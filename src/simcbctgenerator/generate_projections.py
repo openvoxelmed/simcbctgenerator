@@ -147,7 +147,7 @@ class DRRGenerator:
         self.acquisition.to(self.density.device)
         pixel_spectrum = None
         if self.spectral_data is not None and self.system_config.physics.bowtie_spectral:
-            pixel_spectrum = bowtie_spectrum(self.spectral_data, self.acquisition.beam().detach())
+            pixel_spectrum = bowtie_spectrum(self.spectral_data, self.acquisition.beam.bowtie().detach())
         self.projector = NanoProjector(
             self.density,
             self.lps_from_ijk.data,
