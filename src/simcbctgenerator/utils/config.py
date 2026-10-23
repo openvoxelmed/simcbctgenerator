@@ -104,6 +104,7 @@ class PhysicsConfig(BaseModel):
     bp_amplitude:float # Beam profile amplitude for response estimation
     bp_std: float # Beam profile standard deviation for response estimation
     bp_floor: float = 0.0  # Minimum beam profile value (floor). Non-zero for Varian half-bowtie edge.
+    bp_file: Optional[str] = None  # Measured beam profile (XVI BeamProfile_*.raw); replaces the parametric profile.
 
     # Double-sigmoid beam profile parameters (Varian only).
     # When bp_ds_slope1 != 0 the double sigmoid replaces the Gaussian + hard floor.
@@ -154,6 +155,11 @@ class PhysicsConfig(BaseModel):
     scatter_view_step: int = 8  # qmc: one scatter map per block of views, reused by its neighbours
     scatter_photons: int = 4096  # qmc: source photons per scatter map
     scatter_orders: int = 5      # qmc: scatter orders traced per photon
+
+    # "flood": the open beam reads saturation_factor * 65535 in every pixel, so every pixel
+    # clips at the same transmission; "raw": the panel clips raw counts before the flood-field
+    # division, so pixels behind a thick bowtie clip later, as on a real panel.
+    saturation_mode: Literal["flood", "raw"] = "flood"
 
     # Ablation flags — disable individual noise/scatter components
     no_scatter: bool = False  # Disable scatter simulation (SPR set to 0)
@@ -576,6 +582,10 @@ class CBCTSystemConfig(BaseModel):
     @property
     def bp_floor(self) -> float:
         return self.physics.bp_floor
+
+    @property
+    def bp_file(self) -> Optional[str]:
+        return self.physics.bp_file
 
     @property
     def bp_ds_edge1(self) -> float:

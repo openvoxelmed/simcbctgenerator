@@ -280,6 +280,7 @@ class DRRGenerator:
             proj, saturation_factor=physics.saturation_factor,
             noise=not physics.no_noise, generator=generator,
             scatter_gradient=scatter_gradient, noise_gradient=noise_gradient, scatter=scatter,
+            raw_clipping=getattr(physics, "saturation_mode", "flood") == "raw",
         )
 
     @log_time(logger)

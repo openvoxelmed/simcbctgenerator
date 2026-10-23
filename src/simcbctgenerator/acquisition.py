@@ -62,11 +62,44 @@ def sample_poisson(mean, *, noise_gradient=True, generator=None):
     return sample + (mean - fixed) * slope
 
 
+def _interp(x, xp, fp):
+    """1-D linear interpolation of (xp, fp) at x, constant beyond the ends."""
+    index = torch.searchsorted(xp, x).clamp(1, len(xp) - 1)
+    weight = ((x - xp[index - 1]) / (xp[index] - xp[index - 1])).clamp(0, 1)
+    return fp[index - 1] + weight * (fp[index] - fp[index - 1])
+
+
+def _measured_profile(config):
+    """The configured XVI profile, positioned in BeamProfile's x = u + detector_offset frame."""
+    g = config.geometry
+    positions, values = read_xvi_beam_profile(config.bp_file, config.pixel_size[0] * g.detector_pixels_w)
+    return positions + g.detector_offset, values
+
+
+def read_xvi_beam_profile(path, panel_width_mm):
+    """Column positions (mm, panel centre = 0) and median profile of an XVI BeamProfile_*.raw.
+
+    The file is a square float32 image over the full panel (e.g. 512 x 512); the bowtie
+    varies along the columns only, so the profile is the median over the central rows.
+    The detector offset of the simulator's convention is added by the caller via x_mm.
+    """
+    import numpy as np
+
+    data = np.fromfile(path, dtype=np.float32)
+    side = int(round(data.size ** 0.5))
+    image = data.reshape(side, side).astype(np.float64)
+    values = np.median(image[side // 2 - side // 10: side // 2 + side // 10], axis=0)
+    positions = (np.arange(side) - (side - 1) / 2) * panel_width_mm / side
+    return positions, values
+
+
 class BeamProfile(nn.Module):
-    """The simulator's Gaussian/floor or normalized double-sigmoid profile.
+    """The simulator's Gaussian/floor, normalized double-sigmoid or measured profile.
 
     x_mm is explicit to avoid guessing detector offsets or pixel conventions.
     legacy() preserves the simulator's inclusive linspace at detector edges.
+    ``measured`` = (positions_mm, values) is a relative transmission sampled along the
+    detector columns, e.g. an XVI beam profile (see ``read_xvi_beam_profile``).
     """
 
     def __init__(
@@ -84,13 +117,15 @@ class BeamProfile(nn.Module):
         ds_edge2=0.0,
         ds_slope2=0.0,
         binning=1,
+        measured=None,
     ):
         super().__init__()
         x = _tensor(x_mm)
         if x.ndim != 1 or not x.numel() or not torch.isfinite(x).all() or rows < 1:
             raise ValueError("x_mm must be a finite vector and rows positive")
         if (
-            kind not in ("gaussian", "double_sigmoid")
+            kind not in ("gaussian", "double_sigmoid", "measured")
+            or (kind == "measured") != (measured is not None)
             or floor < 0
             or not 0 <= ds_Afloor <= 1
         ):
@@ -104,6 +139,9 @@ class BeamProfile(nn.Module):
         ):
             raise ValueError("profile dimensions must be divisible by integer binning")
         self.rows, self.kind, self.binning = int(rows), kind, binning
+        if measured is not None:
+            positions, values = (_tensor(v).to(x) for v in measured)
+            self.register_buffer("measured", _interp(x, positions, values / values.max()))
         for name, value in dict(
             log_amplitude=math.log(float(_positive(amplitude, "amplitude"))),
             log_std=math.log(float(_positive(std, "std"))),
@@ -151,7 +189,8 @@ class BeamProfile(nn.Module):
             amplitude=config.bp_amplitude,
             std=config.bp_std,
             floor=config.bp_floor,
-            kind="double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
+            kind="measured" if getattr(config, "bp_file", None) else "double_sigmoid" if config.bp_ds_slope1 != 0 else "gaussian",
+            measured=_measured_profile(config) if getattr(config, "bp_file", None) else None,
             ds_Afloor=config.bp_ds_Afloor,
             ds_edge1=config.bp_ds_edge1,
             ds_slope1=config.bp_ds_slope1,
@@ -160,7 +199,9 @@ class BeamProfile(nn.Module):
         )
 
     def forward(self):
-        if self.kind == "gaussian":
+        if self.kind == "measured":
+            profile = self.log_amplitude.exp() * self.measured
+        elif self.kind == "gaussian":
             profile = torch.maximum(
                 self.log_amplitude.exp()
                 * torch.exp(-self.x_mm.square() / (2 * self.log_std.exp().square())),
@@ -288,8 +329,16 @@ class SharedAcquisition(nn.Module):
         scatter_gradient=True,
         generator=None,
         scatter=None,
+        raw_clipping=False,
     ):
-        """Differentiable uint16-valued detector frame for one view."""
+        """Differentiable uint16-valued, flood-field corrected detector frame for one view.
+
+        By default the open beam reads saturation_factor * 65535 in every pixel before the
+        uint16 clip. With ``raw_clipping`` the panel clips raw counts instead (open beam at the
+        brightest pixel = saturation_factor * 65535), so pixels behind a thick bowtie do not
+        clip; the frame is then flood-corrected and stored with the open beam at
+        ``open_beam_value(saturation_factor, raw_clipping=True)``.
+        """
         counts = self.sample_counts(
             line_integrals,
             noise=noise,
@@ -298,7 +347,21 @@ class SharedAcquisition(nn.Module):
             generator=generator,
             scatter=scatter,
         )
-        return to_uint16(counts, self.photons_per_unit(saturation_factor))
+        if not raw_clipping:
+            return to_uint16(counts, self.photons_per_unit(saturation_factor))
+        incident = self.incident().to(counts)
+        relative = incident / incident.max()
+        open_beam = self.open_beam_value(saturation_factor, raw_clipping=True)
+        values = to_uint16(counts, incident / open_beam)
+        return torch.minimum(values, (UINT16_CEILING * relative.min() / relative).floor())
+
+    def open_beam_value(self, saturation_factor=1.0, *, raw_clipping=False):
+        """Stored value of the unattenuated beam before clipping: the reconstruction's I0."""
+        saturation = float(_positive(saturation_factor, "saturation_factor"))
+        if not raw_clipping:
+            return saturation * UINT16_CEILING
+        incident = self.incident()
+        return saturation * UINT16_CEILING * float(incident.min() / incident.max())
 
     def nll(self, line_integrals, counts, *, likelihood="poisson", scatter_gradient=True):
         mean = self.mean_counts(line_integrals, scatter_gradient=scatter_gradient).clamp_min(

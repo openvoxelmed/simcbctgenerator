@@ -198,8 +198,15 @@ class SyntheticCBCTReconstruction:
 
         projReader = rtk.ProjectionsReader[self.CPUImageType].New()
         projReader.SetFileNames(files)
-        # Frames place the open beam at saturation_factor * 65535 (clipped to 65535), so that is I0.
-        projReader.SetI0(self.system_config.physics.saturation_factor * UINT16_MAX)
+        # I0 is the stored value of the open beam before clipping (saturation_factor * 65535,
+        # times the bowtie's minimum relative transmission with raw clipping).
+        physics = self.system_config.physics
+        open_beam = physics.saturation_factor * UINT16_MAX
+        if physics.saturation_mode == "raw":
+            from simcbctgenerator.acquisition import BeamProfile
+            beam = BeamProfile.from_system_config(self.system_config)().detach()
+            open_beam *= float(beam.min() / beam.max())
+        projReader.SetI0(open_beam)
         projReader.SetSpacing((self.system_config.pixel_size[0], self.system_config.pixel_size[1], 1))
         projReader.SetOrigin((-0.5*(self.system_config.detector_pixels_w-1) * self.system_config.pixel_size[0],
                               -0.5*(self.system_config.detector_pixels_h-1) * self.system_config.pixel_size[1],

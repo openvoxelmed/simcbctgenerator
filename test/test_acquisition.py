@@ -314,3 +314,33 @@ def test_explicit_scatter_and_beam_inverse():
     )
     assert valid.all()
     torch.testing.assert_close(corrected, p, rtol=0, atol=1e-3)
+
+
+def test_measured_profile_is_resampled_into_the_offset_frame(tmp_path):
+    from simcbctgenerator.acquisition import BeamProfile
+
+    side = 64
+    columns = np.linspace(0.2, 1.0, side, dtype=np.float32)  # rises across the panel
+    np.tile(columns, (side, 1)).tofile(tmp_path / "profile.raw")
+    x_mm = torch.linspace(-10, 10, 32, dtype=torch.float64)
+    offset = 3.0
+    from simcbctgenerator.acquisition import read_xvi_beam_profile
+    positions, values = read_xvi_beam_profile(tmp_path / "profile.raw", panel_width_mm=40.0)
+    profile = BeamProfile(x_mm, 4, kind="measured", measured=(positions + offset, values))()
+    expected = np.interp((x_mm - offset).numpy(), positions, values / values.max())
+    np.testing.assert_allclose(profile[0].numpy(), expected, rtol=1e-6)
+
+
+def test_raw_clipping_spares_pixels_behind_the_bowtie():
+    m = model(0.0)
+    incident = m.incident()
+    relative = incident / incident.max()
+    open_beam = m.open_beam_value(2.0, raw_clipping=True)
+    for p in (0.0, 0.5, 2.0):
+        values = m.detector_values(torch.full_like(incident, p), saturation_factor=2.0, noise=False, raw_clipping=True)
+        unclipped = 2.0 * relative * math.exp(-p) < 1  # raw counts below the ceiling
+        measured = -torch.log(values / open_beam)
+        assert torch.allclose(measured[unclipped], torch.full_like(measured[unclipped], p), atol=2e-3)
+        # A clipped pixel reads the ceiling, i.e. more attenuation than the truth.
+        assert torch.allclose(measured[~unclipped], torch.log(2.0 * relative[~unclipped]), atol=2e-3)
+        assert (measured[~unclipped] >= p - 1e-6).all()
