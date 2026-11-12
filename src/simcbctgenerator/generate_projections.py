@@ -33,6 +33,7 @@ from typing import TypeAlias
 import torch
 from simcbctgenerator.acquisition import SharedAcquisition
 from simcbctgenerator.scatter import QMCScatter
+from simcbctgenerator.correction import correct_water, scatter_estimate, subtract_scatter, water_correction_coefficients
 
 FourDCTGenerator: TypeAlias = "FourDCTGenerator"
 
@@ -69,6 +70,7 @@ class DRRGenerator:
     """Generator for Digitally Reconstructed Radiographs (DRRs) from CT volumes."""
 
     scatter: QMCScatter | None = None  # set by set_projector when scatter_model == "qmc"
+    water_coefficients: torch.Tensor | None = None  # set by set_projector when water_correction is on
 
     def __init__(self, output_dir: Path, system_config: CBCTSystemConfig):
         self.system_config = system_config
@@ -163,6 +165,22 @@ class DRRGenerator:
             T2=T2_density,
             pixel_spectrum=pixel_spectrum,
         )
+
+        self.water_coefficients = None
+        if physics.water_correction and self.spectral_data is None:
+            logger.warning('water_correction needs polychromatic projection; ignored')
+        elif physics.water_correction:
+            # One polynomial per detector column: the physical beam and the spectral bowtie
+            # vary along the columns only, so the middle row's spectra stand for all rows.
+            weights = (np.asarray(self.spectral_data.spectrum) if pixel_spectrum is None
+                       else pixel_spectrum[:, pixel_spectrum.shape[1] // 2].cpu().numpy())
+            open_beam = self.acquisition.open_beam_value(physics.saturation_factor,
+                                                         raw_clipping=physics.saturation_mode == "raw")
+            coefficients = water_correction_coefficients(weights, self.spectral_data.ratio_water,
+                                                         max_line_integral=float(np.log(open_beam)))
+            if coefficients.shape[1] == 1:
+                coefficients = np.repeat(coefficients, self.system_config.geometry.detector_pixels_w, 1)
+            self.water_coefficients = torch.as_tensor(coefficients, dtype=torch.float64, device=self.density.device)
 
         self.scatter, self._scatter_block = None, None
         if self.qmc_scatter:
@@ -289,6 +307,30 @@ class DRRGenerator:
             raw_clipping=getattr(physics, "saturation_mode", "flood") == "raw",
         )
 
+    def precorrect(self, frame: torch.Tensor, line_integrals: torch.Tensor, *,
+                   scatter: torch.Tensor | None = None) -> torch.Tensor:
+        """Scatter and water beam-hardening pre-correction of a uint16-valued frame, if configured.
+
+        Applied to the frame before it is written, as the scanner corrects its raw frames
+        before FDK: the reconstruction then reads corrected frames with the same open beam and
+        needs neither the scatter maps nor the spectra. Scatter is corrected first, then water.
+        ``scatter`` is the view's qmc map (None for the flat model), as for ``add_noise_and_scatter``.
+        """
+        physics = self.system_config.physics
+        raw = getattr(physics, "saturation_mode", "flood") == "raw"
+        if getattr(physics, "scatter_correction", False) and not physics.no_scatter:
+            _, _, true = self.acquisition.components(line_integrals, scatter=scatter)
+            estimate = scatter_estimate(true.double(), fraction=physics.scatter_correction_fraction,
+                                        sigma_px=physics.scatter_correction_sigma_mm / self.system_config.pixel_size[0])
+            # Counts -> detector units, as detector_values stores them (open beam at open_beam_value).
+            units = self.acquisition.open_beam_value(physics.saturation_factor, raw_clipping=raw)
+            estimate = estimate * units / self.acquisition.incident().to(estimate)
+            frame = subtract_scatter(frame, estimate, floor=physics.scatter_correction_floor)
+        if self.water_coefficients is not None:
+            frame = correct_water(frame, self.acquisition.open_beam_value(physics.saturation_factor, raw_clipping=raw),
+                                  self.water_coefficients)
+        return frame
+
     @log_time(logger)
     def generate_all_projections(
         self,
@@ -340,6 +382,7 @@ class DRRGenerator:
             line_integrals = self.create_projections(angle)
             with torch.no_grad():
                 frame = self.add_noise_and_scatter(line_integrals, generator=generator, scatter=scatter)
+                frame = self.precorrect(frame, line_integrals, scatter=scatter)
             frame = frame.cpu().numpy().astype(np.uint16)
 
             # Save or collect projections

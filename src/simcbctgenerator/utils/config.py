@@ -171,6 +171,17 @@ class PhysicsConfig(BaseModel):
     # division, so pixels behind a thick bowtie clip later, as on a real panel.
     saturation_mode: Literal["flood", "raw"] = "flood"
 
+    # Projection pre-corrections as the scanner applies them before FDK (simcbctgenerator.correction);
+    # the corrected frames are written. Scatter: subtract scatter_correction_fraction x the true
+    # scatter low-passed with a Gaussian of scatter_correction_sigma_mm on the panel, keeping at least
+    # scatter_correction_floor x the measured signal. Water: map polychromatic line integrals to
+    # water's at the reference energy, per detector column (polychromatic only).
+    scatter_correction: bool = False
+    scatter_correction_fraction: float = 0.85
+    scatter_correction_sigma_mm: float = 40.0
+    scatter_correction_floor: float = 0.05
+    water_correction: bool = False
+
     # Ablation flags — disable individual noise/scatter components
     no_scatter: bool = False  # Disable scatter simulation (SPR set to 0)
     no_noise: bool = False    # Disable Poisson noise simulation
