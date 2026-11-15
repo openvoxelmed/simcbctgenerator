@@ -735,6 +735,14 @@ class MotionConfig(BaseModel):
     time_per_projection: float  # = 0.18 # seconds
     uncertainty: float  # = 0.02 # seconds
     frequency_breathing_uncertainty: float|None = None  # breaths per minute
+    # Thorax/abdomen lung motion. legacy_lung_field: everything within lung_support (chest wall and ribs included)
+    # moves along the lung trend, the spine stays fixed, as in the pre-momo simulator; False: only the lung and the
+    # tissue pushed along its surface normal move. lung_support: reach of the lung motion beyond the lung surface in
+    # voxels (default: amplitude_breathing). lung_motion_scale multiplies the lung displacement (not the heart's).
+    legacy_lung_field: bool = False
+    lung_support: float | None = None
+    lung_motion_scale: float = 1.0
+    seed: int | None = None  # seed of the per-projection timing jitter (None: not reproducible)
 
     _time_per_breathing_cycle: int = PrivateAttr(default=None)
     _time_per_heartbeat_cycle: int = PrivateAttr(default=None)

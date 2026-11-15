@@ -25,7 +25,7 @@ import numpy as np
 import SimpleITK as sitk
 import torch
 from momo import Periodic, warp_volume
-from momo.heuristics import abdomen_motion, pelvis_motion, thorax_motion
+from momo.heuristics import ThoraxParameters, abdomen_motion, pelvis_motion, thorax_motion
 
 from simcbctgenerator.utils import log_time
 from simcbctgenerator.utils.config import MotionConfig
@@ -45,7 +45,7 @@ class FourDCTGenerator:
     def __init__(self, motion_config: MotionConfig, device: str | torch.device = "cuda"):
         self.motion_config = motion_config
         self.device = torch.device(device)
-        self.rng = np.random.default_rng()
+        self.rng = np.random.default_rng(motion_config.seed)
         self.model = None
         self.resampledVolumeGPU = None
 
@@ -144,6 +144,9 @@ class FourDCTGenerator:
         common = dict(breathing=breathing, reference_time=None)
         if config.motion_type != MotionConfig.MotionType.PELVIS:
             masks = {name: _mask(mask, device) for name, mask in self.patient.motion_surrogate.items()}
+            lung = dict(parameters=ThoraxParameters(legacy_lung_field=config.legacy_lung_field),
+                        lung_scale=config.lung_motion_scale,
+                        lung_support=config.amplitude_breathing if config.lung_support is None else config.lung_support)
             common.update(
                 heartbeat=Periodic(config.time_per_heartbeat_cycle, config.phase_offset_heart / (2 * pi)),
                 heart_support=config.amplitude_heart if config.amplitude_heart is not None else DEFAULT_HEART_AMPLITUDE,
@@ -156,10 +159,11 @@ class FourDCTGenerator:
             model = pelvis_motion(ct, surrogate, spacing, amplitude=config.amplitude_breathing, **common)
         elif config.motion_type == MotionConfig.MotionType.THORAX:
             model = thorax_motion(masks["lung"], masks["heart"], masks["spine"], spacing,
-                                  lung_support=config.amplitude_breathing, **common)
+                                  **lung, **common)
         elif config.motion_type == MotionConfig.MotionType.ABDOMEN:
             model = abdomen_motion(ct, masks["lung"], masks["heart"], masks["spine"], masks["bowel"], spacing,
-                                   amplitude=config.amplitude_breathing, **common)
+                                   amplitude=config.amplitude_breathing, thorax_parameters=lung.pop("parameters"),
+                                   **lung, **common)
         else:
             raise NotImplementedError('motion config type not implemented')
 

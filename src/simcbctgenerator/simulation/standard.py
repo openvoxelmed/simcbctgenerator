@@ -175,6 +175,10 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
             "time_per_projection": motion_config.time_per_projection,
             "uncertainty": motion_config.uncertainty,
             "time_per_breathing_cycle": motion_config.time_per_breathing_cycle,
+            "legacy_lung_field": motion_config.legacy_lung_field,
+            "lung_support": motion_config.lung_support,
+            "lung_motion_scale": motion_config.lung_motion_scale,
+            "seed": motion_config.seed,
         }
         output_dir.mkdir(parents=True, exist_ok=True)
         with open(output_dir / "motion_config.json", "w") as f:
