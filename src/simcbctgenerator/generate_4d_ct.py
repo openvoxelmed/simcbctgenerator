@@ -144,7 +144,7 @@ class FourDCTGenerator:
         common = dict(breathing=breathing, reference_time=None)
         if config.motion_type != MotionConfig.MotionType.PELVIS:
             masks = {name: _mask(mask, device) for name, mask in self.patient.motion_surrogate.items()}
-            lung = dict(parameters=ThoraxParameters(legacy_lung_field=config.legacy_lung_field),
+            lung = dict(parameters=ThoraxParameters(sliding=config.sliding_lung_motion),
                         lung_scale=config.lung_motion_scale,
                         lung_support=config.amplitude_breathing if config.lung_support is None else config.lung_support)
             common.update(

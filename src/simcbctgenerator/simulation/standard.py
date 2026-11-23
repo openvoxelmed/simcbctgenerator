@@ -175,7 +175,7 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
             "time_per_projection": motion_config.time_per_projection,
             "uncertainty": motion_config.uncertainty,
             "time_per_breathing_cycle": motion_config.time_per_breathing_cycle,
-            "legacy_lung_field": motion_config.legacy_lung_field,
+            "sliding_lung_motion": motion_config.sliding_lung_motion,
             "lung_support": motion_config.lung_support,
             "lung_motion_scale": motion_config.lung_motion_scale,
             "seed": motion_config.seed,
