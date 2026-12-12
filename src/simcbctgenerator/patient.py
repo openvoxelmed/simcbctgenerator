@@ -68,6 +68,24 @@ class Patient:
         return patient
 
     @classmethod
+    def from_dicom(cls, folder, *, series_uid=None, struct_uid=None, plan_uid=None,
+                   structures=None, masks=None, auto_segment=True):
+        """Load a single linked planning case. Map canonical names to RTSTRUCT ROI names."""
+        from .patient_setup.loaders import DicomPatientLoader
+
+        exports = [key.lower() for key in structures or {}]
+        config = PatientConfig(
+            plan_dir=".", ct_dir=".", cbct_dir=".", image_modality="dicom",
+            export_structures=exports, priority=list(range(1, len(exports) + 1)),
+            use_totalsegmentator=auto_segment,
+        )
+        patient = cls._create_empty(config, Path(folder), False)
+        DicomPatientLoader().load(patient, Path(folder), series_uid=series_uid,
+                                  struct_uid=struct_uid, plan_uid=plan_uid,
+                                  structures=structures, masks=masks)
+        return patient
+
+    @classmethod
     def from_images(
         cls,
         ct_image: sitk.Image,
@@ -94,7 +112,7 @@ class Patient:
             )
 
         if config.export_structures:
-            if config.use_totalsegmentator:
+            if mask_image is None and config.use_totalsegmentator:
                 from simcbctgenerator.organ_mask_generator import OrganMaskGenerator
 
                 logger.info(f"Generating export structures using TotalSegmentator: {config.export_structures}")
@@ -139,6 +157,7 @@ class Patient:
         if reference_cbct is not None:
             image = reference_cbct
 
+        use_midpoint = iso_center is None and reference_cbct is None
         if iso_center is None:
             if self.config.image_modality.value.image_center == ImageCenter.IMAGECENTER or reference_cbct is not None:
                 size = np.array(image.GetSize())
@@ -149,7 +168,7 @@ class Patient:
                 iso_center = np.array(image.GetOrigin())
 
         center = ((np.array(self.ct_image.GetSize()) - 1) / 2 * np.array(self.ct_image.GetSpacing()))
-        if reference_cbct is None and self.config.image_modality.value.image_center == ImageCenter.IMAGECENTER:
+        if use_midpoint and self.config.image_modality.value.image_center == ImageCenter.IMAGECENTER:
             self.shifted_origin = -center
         else:
             # Put the isocentre exactly at world (0, 0, 0): no rounding to a voxel, no offset.
@@ -168,8 +187,7 @@ class Patient:
             logger.error("config or config.cm_mask is not defined.")
             return
         from .preprocessing.contrast import correct_contrast
-        index = self.contour_names.index(self.config.cm_mask) + 1
-        mask = sitk.GetImageFromArray(self.mask_array[..., index].astype(np.uint8))
+        mask = sitk.Image(self.mask_dictionary[self.config.cm_mask.lower()])
         mask.CopyInformation(self.ct_image)
         self.ct_image = correct_contrast(self.ct_image, mask)
         self.ct_array = sitk.GetArrayFromImage(self.ct_image)

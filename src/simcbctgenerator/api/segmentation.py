@@ -426,8 +426,26 @@ class SegmentationPipeline(BaseModel):
         if patient is None:
             patient = ProjectionPipeline._patient_from_image(ct_image, cbct_image)
         ct_image = patient.ct_image
-        if mask_image is None:
-            mask_image = patient.combined_label_mask()
+        # Keep structures keyed by name. Recombining and splitting by position can
+        # relabel overlapping RTSTRUCTs or shift all labels after a missing organ.
+        available = {name.lower(): mask for name, mask in patient.mask_dictionary.items()}
+        if mask_image is not None:
+            provided = self.generate_organ_masks(ct_image, mask_image=mask_image)
+            available.update({k.lower(): v for k, v in provided.items()})
+        missing = [k for k in self.organ_list if k.lower() not in available]
+        if missing:
+            if not self.use_totalsegmentator or not getattr(patient, "auto_segment", True):
+                raise ValueError(f"Missing segmentation masks: {', '.join(missing)}")
+            generated = self.generate_organ_masks(ct_image, organ_list=missing)
+            available.update({k.lower(): generated[k] for k in missing})
+        organ_masks = {}
+        for name in self.organ_list:
+            mask = sitk.Image(available[name.lower()])
+            if mask.GetSize() != ct_image.GetSize() or mask.GetSpacing() != ct_image.GetSpacing() or mask.GetDirection() != ct_image.GetDirection():
+                raise ValueError(f"Mask grid mismatch for {name}")
+            mask.SetOrigin(ct_image.GetOrigin())
+            organ_masks[name] = mask
+            patient.mask_dictionary[name.lower()] = mask
 
         fov_mask: Optional[sitk.Image] = None
 
@@ -467,11 +485,6 @@ class SegmentationPipeline(BaseModel):
                 cbct_image=cbct_image,
                 phantom_config=phantom_config,
             )
-
-        logger.info("Generating organ segmentation masks")
-        organ_masks = self.generate_organ_masks(
-            ct_image=ct_image, mask_image=mask_image,
-        )
 
         logger.info("Creating combined multi-label mask on CBCT grid")
         label_mask = self.create_combined_label_mask(

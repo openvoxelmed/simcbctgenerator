@@ -1,8 +1,14 @@
 """Scanner presets and repeatable projection-domain CBCT experiments."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .patient import Patient
 
 import numpy as np
 import SimpleITK as sitk
@@ -171,7 +177,7 @@ class Simulator:
 
     def run(
         self,
-        ct: sitk.Image,
+        ct: sitk.Image | Patient,
         *,
         scatter_correction=None,
         beam_hardening_correction=None,
@@ -186,10 +192,11 @@ class Simulator:
     @torch.no_grad()
     def acquire(
         self,
-        ct: sitk.Image,
+        ct: sitk.Image | Patient,
         *,
         motion: MotionConfig | None = None,
         motion_surrogate=None,
+        auto_segment: bool | None = None,
         scatter=None,
         noise=None,
         seed=None,
@@ -197,6 +204,12 @@ class Simulator:
         from .generate_projections import DRRGenerator
         from .generate_4d_ct import FourDCTGenerator
 
+        source = None
+        if not isinstance(ct, sitk.Image):
+            source = ct
+            ct = source.ct_image
+            if motion_surrogate is None:
+                motion_surrogate = source.motion_surrogate
         if ct.GetDimension() != 3 or ct.GetNumberOfComponentsPerPixel() != 1:
             raise ValueError("Expected a scalar 3D CT in HU")
         ct = sitk.DICOMOrient(sitk.Cast(ct, sitk.sitkFloat32), "LPS")
@@ -217,13 +230,18 @@ class Simulator:
             }
         elif motion_surrogate is not None:
             motion_surrogate = align(motion_surrogate)
-        origin = -(np.asarray(ct.GetSize()) - 1) * np.asarray(ct.GetSpacing()) / 2
-        ct.SetOrigin(origin.tolist())
+        if source is None:
+            origin = -(np.asarray(ct.GetSize()) - 1) * np.asarray(ct.GetSpacing()) / 2
+            ct.SetOrigin(origin.tolist())
         patient = SimpleNamespace(
             ct_image=ct,
             ct_array=sitk.GetArrayFromImage(ct),
             iso_center=np.zeros(3),
             motion_surrogate=motion_surrogate,
+            mask_dictionary=source.mask_dictionary if source is not None else {},
+            auto_segment=getattr(source, "auto_segment", True)
+            if auto_segment is None
+            else auto_segment,
         )
         cfg = CBCTSystemConfig.model_validate(self.config.model_dump())
         p = cfg.physics

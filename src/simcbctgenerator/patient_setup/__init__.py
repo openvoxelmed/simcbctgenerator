@@ -1,6 +1,7 @@
 """Patient construction helpers and dataset loaders."""
 
 from .loaders import (
+    DicomPatientLoader,
     DummyPatientLoader,
     PatientLoader,
     SynthRadPatientLoader,
@@ -10,6 +11,7 @@ from .loaders import (
 
 __all__ = [
     "PatientLoader",
+    "DicomPatientLoader",
     "XVIPatientLoader",
     "SynthRadPatientLoader",
     "DummyPatientLoader",

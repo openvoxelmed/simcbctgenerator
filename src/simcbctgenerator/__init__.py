@@ -29,6 +29,8 @@ _EXPORT_MODULES = {
     "list_protocols": ".utils.protocols",
     "scanner_config": ".utils.protocols",
     "Patient": ".patient",
+    "discover_dicom": ".patient_setup.dicom",
+    "ReconstructionPipeline": ".api",
     "FourDCTGenerator": ".generate_4d_ct",
     "DRRGenerator": ".generate_projections",
     "SyntheticCBCTReconstruction": ".cbct_reconstruction",

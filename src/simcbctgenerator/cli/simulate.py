@@ -10,6 +10,10 @@ from ..utils.config import MotionConfig
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="simcbct", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    dicom = commands.add_parser(
+        "dicom", help="List linked CT, RTSTRUCT and RTPLAN UIDs"
+    )
+    dicom.add_argument("folder", type=Path)
     commands.add_parser("protocols", help="List protocols grouped by scanner")
     setup = argparse.ArgumentParser(add_help=False)
     setup.add_argument(
@@ -43,7 +47,9 @@ def main(argv=None):
         sub.add_argument(
             "input",
             type=Path,
-            help="Acquisition NPZ" if command == "reconstruct" else "CT image in HU",
+            help="Acquisition NPZ"
+            if command == "reconstruct"
+            else "CT image in HU or recursive DICOM directory",
         )
         sub.add_argument(
             "output",
@@ -53,6 +59,16 @@ def main(argv=None):
             else "CBCT image (.mha or .nii.gz)",
         )
         if command != "reconstruct":
+            for kind in ("series", "struct", "plan"):
+                sub.add_argument(
+                    f"--{kind}-uid", help="Select a linked DICOM case by UID"
+                )
+            sub.add_argument(
+                "--auto-segment",
+                action=argparse.BooleanOptionalAction,
+                default=True,
+                help="Generate missing motion masks only",
+            )
             sub.add_argument("--seed", type=int, help="Poisson noise seed")
             sub.add_argument(
                 "--motion", type=Path, help="MotionConfig JSON for momo-torch"
@@ -67,6 +83,23 @@ def main(argv=None):
                     help="Override the saved correction setting",
                 )
     args = parser.parse_args(argv)
+    if args.command == "dicom":
+        from ..patient_setup.dicom import discover_dicom
+
+        try:
+            cases = discover_dicom(args.folder)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print("CT series UID", "RTSTRUCT UID", "RTPLAN UID", "Slices", sep="\t")
+        for case in cases:
+            print(
+                case.series_uid,
+                case.struct_uid or "-",
+                case.plan_uid or "-",
+                len(case.slices),
+                sep="\t",
+            )
+        return
     if args.command == "protocols":
         for scanner in SCANNERS:
             print(scanner, *list_protocols(scanner), sep="  ")
@@ -121,8 +154,25 @@ def main(argv=None):
             if args.motion
             else None
         )
+        if args.input.is_dir():
+            from ..patient import Patient
+
+            try:
+                ct = Patient.from_dicom(
+                    args.input,
+                    series_uid=args.series_uid,
+                    struct_uid=args.struct_uid,
+                    plan_uid=args.plan_uid,
+                )
+            except ValueError as exc:
+                parser.error(str(exc))
+        else:
+            if args.series_uid or args.struct_uid or args.plan_uid:
+                parser.error("DICOM selection requires a directory")
+            ct = sitk.ReadImage(str(args.input))
         scan = sim.acquire(
-            sitk.ReadImage(str(args.input)),
+            ct,
+            auto_segment=args.auto_segment,
             motion=motion,
             seed=args.seed,
             scatter=args.scatter,

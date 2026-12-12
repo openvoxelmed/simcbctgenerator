@@ -54,84 +54,34 @@ class FourDCTGenerator:
         self.create_motion_deformation()
 
     def _validate_and_generate_surrogate(self):
-        """Ensure motion_surrogate matches the expected format for the selected motion type.
-
-        PELVIS expects a single sitk.Image.
-        THORAX expects a dict with keys: heart, aorta, lung, spine.
-        ABDOMEN expects a dict with keys: heart, aorta, lung, spine, bowel.
-
-        If the existing surrogate is None or has the wrong format / missing
-        keys, auto-generate it (or the missing parts) via TotalSegmentator.
-        """
-        from simcbctgenerator.organ_mask_generator import OrganMaskGenerator
-
-        motion_type = self.motion_config.motion_type
-        surrogate = self.patient.motion_surrogate
-
-        if motion_type == MotionConfig.MotionType.PELVIS:
-            # Needs a single sitk.Image
-            if isinstance(surrogate, sitk.Image):
-                return  # already valid
-            if isinstance(surrogate, dict) and 'bowel' in surrogate:
-                self.patient.motion_surrogate = surrogate['bowel']
-                return
-            # Otherwise auto-generate
-            logger.info("Auto-generating PELVIS motion surrogate using TotalSegmentator")
+        """Resolve only the anatomy consumed by momo. Explicit masks win per organ."""
+        region = self.motion_config.motion_type.name
+        required = {
+            "PELVIS": ("bowel",),
+            "THORAX": ("lung", "heart", "spine"),
+            "ABDOMEN": ("lung", "heart", "spine", "bowel"),
+        }[region]
+        masks = {k.lower(): v for k, v in getattr(self.patient, "mask_dictionary", {}).items()}
+        supplied = self.patient.motion_surrogate
+        if isinstance(supplied, sitk.Image):
+            masks["bowel"] = supplied
+        elif supplied is not None:
+            masks.update({k.lower(): v for k, v in supplied.items()})
+        missing = [k for k in required if k not in masks]
+        if missing:
+            if not getattr(self.patient, "auto_segment", True):
+                raise ValueError(f"Missing motion masks for {region}: {', '.join(missing)}")
+            from simcbctgenerator.organ_mask_generator import OrganMaskGenerator
             generator = OrganMaskGenerator(fast_mode=True, device="gpu")
-            self.patient.motion_surrogate, _ = generator.generate_motion_surrogate_mask(
-                self.patient.ct_image, "PELVIS"
-            )
-
-        elif motion_type == MotionConfig.MotionType.THORAX:
-            required = {'heart', 'aorta', 'lung', 'spine'}
-            if isinstance(surrogate, dict) and required.issubset(surrogate.keys()):
-                return  # already valid
-            logger.info("Auto-generating THORAX motion surrogate using TotalSegmentator")
-            generator = OrganMaskGenerator(fast_mode=True, device="gpu")
-            self.patient.motion_surrogate, _ = generator.generate_motion_surrogate_mask(
-                self.patient.ct_image, "THORAX"
-            )
-
-        elif motion_type == MotionConfig.MotionType.ABDOMEN:
-            required = {'heart', 'aorta', 'lung', 'spine', 'bowel'}
-            if isinstance(surrogate, dict) and required.issubset(surrogate.keys()):
-                return  # already valid
-
-            # We may already have a partial set – keep what we have and
-            # generate only the missing organs.
-            existing = {}
-            if isinstance(surrogate, dict):
-                existing = dict(surrogate)
-            elif isinstance(surrogate, sitk.Image):
-                # Likely a single bowel mask from the PELVIS path
-                existing['bowel'] = surrogate
-
-            missing = required - set(existing.keys())
+            if "bowel" in missing:
+                masks["bowel"], _ = generator.generate_motion_surrogate_mask(self.patient.ct_image, "PELVIS")
+                missing.remove("bowel")
             if missing:
-                logger.info(
-                    f"Motion surrogate for ABDOMEN is incomplete (missing {missing}). "
-                    "Auto-generating missing organs using TotalSegmentator."
-                )
-                generator = OrganMaskGenerator(fast_mode=True, device="gpu")
-
-                thorax_keys = {'heart', 'aorta', 'lung', 'spine'}
-                pelvis_keys = {'bowel'}
-                missing_thorax = missing & thorax_keys
-                missing_pelvis = missing & pelvis_keys
-
-                if missing_thorax:
-                    thorax_masks, _ = generator.generate_motion_surrogate_mask(
-                        self.patient.ct_image, "THORAX"
-                    )
-                    existing.update(thorax_masks)
-
-                if missing_pelvis:
-                    bowel_mask, _ = generator.generate_motion_surrogate_mask(
-                        self.patient.ct_image, "PELVIS"
-                    )
-                    existing['bowel'] = bowel_mask
-
-            self.patient.motion_surrogate = existing
+                generated = generator.generate_multi_organ_masks(self.patient.ct_image, missing)
+                for key in missing:
+                    masks[key] = generated[key]
+        self.patient.motion_surrogate = (masks["bowel"] if region == "PELVIS"
+                                         else {key: masks[key] for key in required})
 
     @log_time(logger)
     def create_motion_deformation(self):

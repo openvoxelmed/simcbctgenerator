@@ -12,11 +12,6 @@ import pydicom
 import SimpleITK as sitk
 from DicomRTTool.ReaderWriter import DicomReaderWriter
 
-from simcbctgenerator.organ_mask_generator import (
-    MOTION_SURROGATE_ABDOMEN_ORGANS,
-    MOTION_SURROGATE_PELVIS_ORGANS,
-    MOTION_SURROGATE_THORAX_ORGANS,
-)
 from simcbctgenerator.preprocessing.elekta_cbct_exporter import get_sitk_image_from_xvi
 from simcbctgenerator.utils.config import DUMMY, SYNRAD, XVI, Errors, ImageCenter, PatientConfig
 
@@ -89,20 +84,6 @@ def _resample_slices(patient) -> None:
     logger.info(f"Interpolated CT and masks from {old[2]} mm to {spacing} mm slices")
 
 
-def _infer_motion_surrogate(patient) -> None:
-    thorax_organs = set(MOTION_SURROGATE_THORAX_ORGANS)
-    pelvis_organs = set(MOTION_SURROGATE_PELVIS_ORGANS)
-    abdomen_organs = set(MOTION_SURROGATE_ABDOMEN_ORGANS)
-    loaded_organs = set(patient.dicom_reader.mask_dictionary.keys())
-
-    if abdomen_organs.issubset(loaded_organs):
-        patient.motion_surrogate = {organ: patient.dicom_reader.mask_dictionary[organ] for organ in abdomen_organs}
-    elif thorax_organs.issubset(loaded_organs):
-        patient.motion_surrogate = {organ: patient.dicom_reader.mask_dictionary[organ] for organ in thorax_organs}
-    elif pelvis_organs.issubset(loaded_organs):
-        patient.motion_surrogate = patient.dicom_reader.mask_dictionary["bowel"]
-
-
 class PatientLoader:
     """Base dataset loader."""
 
@@ -164,20 +145,13 @@ class _ImageFilePatientLoader(PatientLoader):
         patient.dicom_reader.Contour_Names = []
         patient.dicom_reader.mask_dictionary = {}
 
-        mask = _maybe_autosegment(patient, image)
+        mask = sitk.ReadImage(mask_path) if mask_path is not None and mask_path.exists() else _maybe_autosegment(patient, image)
         if mask is None:
-            if mask_path is not None and mask_path.exists():
-                mask = sitk.ReadImage(mask_path)
-            else:
-                logger.warning("mask_dir was not provided. Fallback to empty image.")
-                mask = sitk.GetImageFromArray(np.zeros_like(sitk.GetArrayFromImage(image)))
-                mask.CopyInformation(image)
-            _apply_export_structure_config(patient, mask)
-        else:
-            _apply_export_structure_config(patient, mask)
+            mask = sitk.Image(image.GetSize(), sitk.sitkUInt8)
+            mask.CopyInformation(image)
+        _apply_export_structure_config(patient, mask)
 
         _resample_slices(patient)
-        _infer_motion_surrogate(patient)
         patient.set_projector_geometry()
         patient.all_rois = set(organ.lower() for organ in patient.dicom_reader.Contour_Names)
         intersect = patient.export_structures_set.intersection(patient.all_rois)
@@ -231,6 +205,47 @@ class DummyPatientLoader(_ImageFilePatientLoader):
         return _load_nifti_cbct(patient, cbct_file, return_transform, return_projections)
 
 
+class DicomPatientLoader(PatientLoader):
+    def load(self, patient, folder, *, series_uid=None, struct_uid=None, plan_uid=None,
+             structures=None, masks=None):
+        from .dicom import select_case, read_ct, read_masks, plan_center
+
+        case = select_case(folder, series_uid, struct_uid, plan_uid)
+        image = read_ct(case)
+        if structures is None:
+            structures = {key:key for key in patient.config.export_structures}
+        names = {key.lower(): value.strip().lower() for key,value in (structures or {}).items()}
+        supplied = {key.lower(): value for key,value in (masks or {}).items()}
+        for name, mask in supplied.items():
+            if not image.IsSameImageGeometryAs(mask):
+                raise ValueError(f"{name} must match the original CT grid")
+        # Always include available motion anatomy without loading every target contour.
+        requested = {name:name for name in ("lung","heart","spine","bowel")}
+        requested.update(names)
+        loaded, available = read_masks(case, image, {v for k,v in requested.items() if k not in supplied})
+        resolved = {key:loaded[value] for key,value in requested.items() if value in loaded}
+        resolved.update(supplied)
+        if not patient.config.export_structures:
+            patient.config = patient.config.model_copy(update={"export_structures": list(resolved), "priority": list(range(1, len(resolved)+1))})
+            patient.export_structures_set = set(resolved)
+        patient.dicom_case = case
+        patient.all_rois = available
+        patient.ct_image = image
+        patient.ct_array = sitk.GetArrayFromImage(image)
+        patient.dicom_reader.Contour_Names = list(resolved)
+        patient.dicom_reader.mask_dictionary = {}
+        for name, mask in resolved.items():
+            aligned = sitk.Cast(mask != 0, sitk.sitkUInt8)
+            aligned.CopyInformation(patient.ct_image)
+            patient.mask_dictionary[name] = aligned
+        _resample_slices(patient)
+        patient.set_projector_geometry(iso_center=plan_center(case))
+        for mask in patient.mask_dictionary.values():
+            mask.CopyInformation(patient.ct_image)
+        patient.auto_segment = patient.config.use_totalsegmentator
+        patient._valid = True
+
+
 class XVIPatientLoader(PatientLoader):
     def load(self, patient, path: Path) -> None:
         patient.dicom_reader.walk_through_folders(patient.ct_dir)
@@ -270,7 +285,6 @@ class XVIPatientLoader(PatientLoader):
         patient.dicom_reader.set_contour_names_and_associations(contour_names=contour_names_to_load)
         patient.dicom_reader.get_images_and_mask()
         _resample_slices(patient)
-        _infer_motion_surrogate(patient)
         patient.set_projector_geometry(iso_center=iso_center)
         patient._valid = True
 
@@ -350,6 +364,8 @@ class XVIPatientLoader(PatientLoader):
 
 
 def get_patient_loader(config: PatientConfig) -> PatientLoader:
+    if config.image_modality.name == "dicom":
+        return DicomPatientLoader()
     modality = config.image_modality.value
     if isinstance(modality, XVI):
         return XVIPatientLoader()

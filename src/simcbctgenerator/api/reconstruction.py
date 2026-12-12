@@ -46,7 +46,7 @@ def save_motion_config(output_dir: Path, motion_config: MotionConfig) -> None:
     simulator._save_motion_config(Path(output_dir), motion_config)
 
 
-class ProjectionPipeline(BaseModel):
+class ReconstructionPipeline(BaseModel):
     """High-level API for CBCT projection generation and reconstruction.
 
     High-level knobs: vendor type, contrast-media correction, polychromatic
@@ -235,3 +235,7 @@ class ProjectionPipeline(BaseModel):
             cleanup_temp=cleanup_temp,
         )
         return result if return_result else result.cbct
+
+
+# Backwards-compatible spelling used by existing training scripts.
+ProjectionPipeline = ReconstructionPipeline

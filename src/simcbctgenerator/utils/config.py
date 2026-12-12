@@ -62,6 +62,9 @@ class ImagingModalityBase(BaseModel):
     ct_dir: Path
     seg_dir: Path
 
+    def get_id(self, pat_path: Path) -> str:
+        return pat_path.name
+
 
 class XVI(ImagingModalityBase):
     plan_dir: Path
@@ -82,6 +85,7 @@ class DUMMY(ImagingModalityBase):
         return 'DUMMY'
 
 class ImagingModality(Enum):
+    dicom = ImagingModalityBase(image_type=ImageType.DICOM, image_center=ImageCenter.IMAGECENTER, ct_dir=".", seg_dir=".")
     xvi = XVI(image_type = ImageType.DICOM, image_center = ImageCenter.PLANISOCENTER, ct_dir='CT_PLAN', seg_dir='CT_SET', plan_dir='DICOM_PLAN', cbct_dir='IMAGES')
     synrad = SYNRAD(image_type= ImageType.NIFTI, image_center = ImageCenter.IMAGECENTER, ct_dir='IMAGES', seg_dir='IMAGES', image='ct.nii.gz', segmentation='masks.nii.gz')
     synrad2025 = SYNRAD(image_type= ImageType.NIFTI, image_center = ImageCenter.IMAGECENTER, ct_dir='.', seg_dir='.', image='ct.mha', cbct='cbct.mha')

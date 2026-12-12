@@ -20,6 +20,35 @@ Choose `elekta_xvi` (default) or `varian_obi`. Both use the existing vendor geom
 
 Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default reconstruction applies scatter subtraction when scatter was simulated and water beam-hardening correction for polychromatic projections. Scatter subtraction uses a blurred, scaled version of the simulated scatter. It does not estimate scatter independently from measured data.
 
+### Load a DICOM planning case
+
+Point the simulator at one directory. The reader scans nested folders without requiring file extensions, scanner-specific names, or an XVI installation.
+
+```bash
+uv run simcbct dicom ./case
+uv run simcbct run ./case cbct.mha --scanner elekta_xvi --protocol pelvis
+```
+
+Discovery lists the CT Series Instance UID and the SOP Instance UIDs of any linked RTSTRUCT and RTPLAN. The reader follows explicit series and image references from the structure set and the structure set reference from the plan. It never uses folder order to choose a plan. With more than one candidate, specify `--series-uid`, `--struct-uid` or `--plan-uid` as needed.
+
+```python
+from simcbctgenerator import Patient, Simulator, discover_dicom
+
+cases = discover_dicom("./case")
+patient = Patient.from_dicom(
+    "./case",
+    structures={"lung": "Lungs", "heart": "Heart", "spine": "Vertebrae"},
+    auto_segment=False,
+)
+sim = Simulator(scanner="varian_obi", protocol="pelvis")
+scan = sim.acquire(patient)
+```
+
+- The loader supports conventional single-frame CT slices on a regular grid, closed planar RTSTRUCT contours, and RTPLAN with one common beam isocenter. Without a linked plan the CT midpoint is used. DICOM SEG, enhanced CT, dose files and registration objects are outside this loader's scope. Native XVI files retain their separate importer.
+- For multiple matches, pass `series_uid=`, `struct_uid=` or `plan_uid=` to `Patient.from_dicom`. Scanner and simulation settings are selected independently of the DICOM vendor.
+- The optional `structures` mapping translates canonical names to case-insensitive ROI names. The loader also looks for `lung`, `heart`, `spine` and `bowel` by name. Supply `masks={"heart": heart_image}` on the original LPS CT grid to override an RTSTRUCT mask.
+- When motion is enabled, explicit motion masks take priority, followed by patient masks. Automatic segmentation fills missing organs only. Use `--no-auto-segment` or `auto_segment=False` to require supplied motion masks.
+
 ### Select and fine-tune a protocol
 
 List scanner protocols, inspect settings without loading the projector, then reuse the exported YAML.
@@ -90,7 +119,7 @@ scan.save("scan.npz")
 replayed = Acquisition.load("scan.npz").reconstruct()
 ```
 
-- Supply a scalar 3D CT in HU. V2 centers the scanner at the CT midpoint and returns images in isocenter-relative LPS coordinates. Resample oblique inputs before use.
+- Supply a scalar 3D CT in HU or a loaded patient. V2 uses the patient isocenter when available, otherwise the CT midpoint, and returns images in isocenter-relative LPS coordinates. Resample oblique inputs before use.
 - Use `motion=MotionConfig(...)` and `motion_surrogate=...` for aligned masks, or pass `--motion motion.json` with a serialized MotionConfig. Automatic mask generation requires the segmentation extra. The acquisition seed controls Poisson noise. Set the motion seed separately for timing jitter.
 - `scan.frames` holds uncorrected, flood-normalized uint16 detector values in view, row, column order. Archives also include the resolved system configuration, incident counts, scatter data, water correction coefficients and motion settings. Portable archives require fixed geometry. A 360-view 1024² stack alone takes 720 MiB. Allow additional memory for scatter, float projections and reconstruction.
 - For custom geometry, pass `Simulator(config=system_config)`. Use `scanner_config("varian_obi", "balanced")` as the `system_config` argument of the existing projection, segmentation or regression pipeline. Those workflows retain their file-based reconstruction. V2 replay switches belong to `Acquisition.reconstruct`.
@@ -98,7 +127,7 @@ replayed = Acquisition.load("scan.npz").reconstruct()
 
 ## What To Use
 
-- `ProjectionPipeline`: generate supervised reconstruction training examples from a planning CT, including simulated projections and the corresponding reconstruction target.
+- `ReconstructionPipeline` generates projections and reconstruction training pairs. The original `ProjectionPipeline` name remains available as an alias.
 - `SegmentationPipeline`: generate a simulated CBCT together with organ labels for segmentation training.
 - `RegressionPipeline`: generate or use a CBCT and align CT/CBCT pairs for regression training.
 

@@ -18,13 +18,14 @@
 
 """High-level API layer for simcbctgenerator pipelines."""
 
-from .reconstruction import ProjectionPipeline, save_motion_config
+from .reconstruction import ProjectionPipeline, ReconstructionPipeline, save_motion_config
 from .segmentation import SegmentationPipeline
 from .regression import RegressionPipeline
 from .phantom import PhantomPipeline
 from .projection_fitting import ProjectionFittingPipeline
 
 __all__ = [
+    "ReconstructionPipeline",
     "ProjectionPipeline",
     "ProjectionFittingPipeline",
     "PhantomPipeline",
