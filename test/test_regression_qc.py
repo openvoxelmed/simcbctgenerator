@@ -182,3 +182,63 @@ def test_pelvis_tiling_preserves_grid_and_hu(monkeypatch):
     np.testing.assert_allclose(
         sitk.GetArrayFromImage(output), sitk.GetArrayFromImage(image), atol=0.001
     )
+
+
+def test_report_cli_runs_segmentation_and_exports_overlay(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+    from simcbctgenerator.cli.simulate import main
+
+    ct, cbct = pair()
+    for name, image in (("ct", ct), ("cbct", cbct)):
+        sitk.WriteImage(image, str(tmp_path / f"{name}.mha"))
+    calls = []
+
+    def segment(image, executable):
+        calls.append(executable)
+        return (image < -250) * 57
+
+    monkeypatch.setattr("simcbctgenerator.registration.evaluation.impact_seg", segment)
+    out = tmp_path / "report"
+    main(
+        [
+            "register",
+            str(tmp_path / "ct.mha"),
+            str(tmp_path / "cbct.mha"),
+            str(out),
+            "--no-rigid",
+            "--report",
+            "--cbct-background",
+            "-1024",
+        ]
+    )
+    assert calls == ["impact-seg-konfai"] * 2
+    metrics = json.loads((out / "organ_metrics.json").read_text())
+    assert metrics["urinary_bladder"]["dice"] is not None
+    assert metrics["small_intestine"]["dice"] is None
+    assert "colon" in metrics and "rectum" not in metrics
+    assert "seminal_vesicle" in capsys.readouterr().out
+    html = (out / "report.html").read_text()
+    assert "data:image/png;base64," in html and "N/A" in html
+
+
+def test_report_compares_rigid_before_deformation(tmp_path, monkeypatch):
+    ct, cbct = pair()
+    pipe = RegressionPipeline(use_deformable=True)
+
+    def register(**kwargs):
+        kwargs["output_dir"].mkdir()
+        sitk.WriteImage(ct, str(kwargs["output_dir"] / "ct_rigid.mha"))
+        return cbct, None
+
+    monkeypatch.setattr(pipe, "register_ct_to_cbct", register)
+    monkeypatch.setattr(
+        "simcbctgenerator.registration.evaluation.impact_seg",
+        lambda image, exe: (image < -250) * 57,
+    )
+    result = pipe.run(ct, tmp_path, cbct, cbct_background=-1024, report=True)
+    assert result["rigid_metrics"]["urinary_bladder"]["dice"] < 1
+    assert result["organ_metrics"]["urinary_bladder"]["dice"] == 1
+    assert (tmp_path / "rigid_metrics.json").exists()
+    assert "Rigid Dice" in result["report_path"].read_text()

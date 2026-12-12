@@ -49,3 +49,8 @@ test_run_results*.log
 
 # Example run artifacts
 examples/output/
+
+# Model weights belong in the external cache
+*.pt
+*.pth
+*.safetensors

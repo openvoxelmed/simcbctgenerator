@@ -7,8 +7,15 @@ import numpy as np
 import SimpleITK as sitk
 
 # HCedric/IMPACTSeg fine-3d app.json terminology, not TotalSegmentator IDs.
-PELVIS = {
+MOBILE = {
     "urinary_bladder": 57,
+    "small_intestine": 54,
+    "colon": 56,
+    "prostate": 104,
+    "seminal_vesicle": 105,
+}
+PELVIS = {
+    **MOBILE,
     "femur_left": 64,
     "femur_right": 65,
     "hip_left": 66,

@@ -130,6 +130,7 @@ class RegressionPipeline:
         pelvis_sct=False,
         body_mask=None,
         lung_mask=None,
+        report=False,
         impact_seg_executable=None,
         ct_labels=None,
         cbct_labels=None,
@@ -140,8 +141,12 @@ class RegressionPipeline:
 
         All auxiliary images must share the full fixed grid. Supply a corrected HU
         image for COBRA blending. Explicit label maps override IMPACT-Seg per input.
+        Set report=True for an HTML overlay report and per-organ scores. A rigid
+        baseline is scored when the pipeline runs both registration stages.
         The returned registered_ct always preserves the original registration.
         """
+        if report:
+            impact_seg_executable = impact_seg_executable or "impact-seg-konfai"
         if pelvis_sct and air_source_hu is not None:
             raise ValueError("Choose either pelvis_sct or air_source_hu")
         if (
@@ -225,6 +230,26 @@ class RegressionPipeline:
                     body_mask=body_mask,
                     lung_mask=lung_mask,
                 )
+            )
+        if report:
+            from ..registration.report import write_report
+
+            baseline = None
+            if self.use_rigid and self.use_deformable:
+                rigid = sitk.ReadImage(str(reg_output / "ct_rigid.mha"))
+                baseline = organ_agreement(
+                    impact_seg(rigid, impact_seg_executable),
+                    cbct_labels,
+                    fov_mask,
+                    organs,
+                )
+                result["rigid_metrics"] = baseline
+            result["report_path"] = write_report(
+                output_dir,
+                images,
+                result["organ_metrics"],
+                baseline=baseline,
+                organs=organs,
             )
         if crop_to_fov:
             images = _crop_to_mask(images, fov_mask)

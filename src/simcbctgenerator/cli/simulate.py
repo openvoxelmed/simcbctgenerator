@@ -60,6 +60,16 @@ def main(argv=None):
         "--rigid", action=argparse.BooleanOptionalAction, default=True
     )
     register.add_argument(
+        "--report",
+        action="store_true",
+        help="Run IMPACT-Seg and save a pelvic Dice report with overlays",
+    )
+    register.add_argument(
+        "--itk-impact",
+        action="store_true",
+        help="Use native ITKImpact with a cached Hugging Face MIND model or --impact-model",
+    )
+    register.add_argument(
         "--impact-model",
         type=Path,
         help="Enable deformable registration with a trusted 3D TorchScript feature model",
@@ -251,6 +261,12 @@ def main(argv=None):
 
             import json
 
+            if args.itk_impact and args.elastix_parameters:
+                parser.error("--itk-impact cannot use an elastix parameter map")
+            if args.itk_impact and not args.impact_model:
+                from ..registration.impact import mind_model
+
+                args.impact_model = mind_model()
             if (
                 args.elastix_parameters or args.impact_python
             ) and not args.impact_model:
@@ -298,6 +314,7 @@ def main(argv=None):
                 pelvis_sct=args.pelvis_sct,
                 body_mask=read_optional(args.body_mask),
                 lung_mask=read_optional(args.lung_mask),
+                report=args.report,
                 impact_seg_executable=args.impact_seg,
                 ct_labels=read_optional(args.ct_labels),
                 cbct_labels=read_optional(args.cbct_labels),
@@ -305,7 +322,7 @@ def main(argv=None):
             for key, value in results.items():
                 if isinstance(value, sitk.Image):
                     sitk.WriteImage(value, str(args.output / f"{key}.mha"))
-            if "organ_metrics" in results:
+            if "organ_metrics" in results and not args.report:
                 (args.output / "organ_metrics.json").write_text(
                     json.dumps(results["organ_metrics"], indent=2) + "\n"
                 )

@@ -36,5 +36,22 @@ def register(
     itk.imwrite(fine.GetOutput(), str(field_path))
 
 
+def mind_model():
+    """Fetch the pinned MIND descriptor only for requested native registration."""
+    from pathlib import Path
+
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError as exc:
+        raise ImportError("Install the pelvis extra or pass --impact-model") from exc
+    return Path(
+        hf_hub_download(
+            "VBoussot/impact-torchscript-models",
+            "MIND/R1D2_3D.pt",
+            revision="b0a0f9f4e75e9f768277e7e2bdcc79b08cb9fd0b",
+        )
+    )
+
+
 if __name__ == "__main__":
     register(*sys.argv[1:])

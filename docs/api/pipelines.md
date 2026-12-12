@@ -66,7 +66,7 @@ Add `--impact-seg` to the registration command to run [IMPACT-Seg](https://githu
 
 Use `--ct-labels` and `--cbct-labels` to reuse full-grid IMPACT-Seg label maps. Provided maps take priority for each input. A planning CT label map must first be transformed into the fixed frame. For other label conventions supply both maps and an explicit `organs` dictionary in Python.
 
-Inspect `organ_metrics.json` with the two label volumes. The default checks cover bladder, both femurs, both hip bones and sacrum. Each row reports within-FOV volumes in mL, Dice and centroid separation in mm. Missing structures have null scores. Truncation and segmentation errors affect these measurements. Use independent contours or landmarks to investigate discrepancies before accepting a pair.
+Inspect `organ_metrics.json` with the two label volumes. The default checks cover mobile pelvic organs and bone landmarks. Each row reports within-FOV volumes in mL, Dice and centroid separation in mm. Missing structures have null scores. Truncation and segmentation errors affect these measurements. Use independent contours or landmarks to investigate discrepancies before accepting a pair.
 
 ### Optional pelvic sCT model
 
@@ -113,15 +113,13 @@ print(pair["organ_metrics"])
 
 Rigid alignment uses SimpleElastix. To add deformable alignment, supply a trusted single-output 3D TorchScript model. The [ITKImpact module](https://pypi.org/project/itk-impact/0.2.2/) computes a coarse displacement and refines it with Adam. This is a different optimizer from the former elastix B-spline configuration. The previous container's fallback parameter map used Mattes mutual information.
 
-The ITKImpact 0.2.2 wheel requires Torch 2.12. To keep the simulation environment intact, use a separate interpreter. This CPU example uses [MIND R1D2](https://huggingface.co/VBoussot/impact-torchscript-models/tree/main/MIND) and a 4 mm registration grid. Only load models you trust.
+The ITKImpact 0.2.2 wheel requires Torch 2.12. To keep the simulation environment intact, use a separate interpreter. This CPU example uses [MIND R1D2](https://huggingface.co/VBoussot/impact-torchscript-models/tree/main/MIND) and a 2 mm registration grid. Only load models you trust.
 
 ```bash
 uv venv --python 3.13 .venv/impact
 uv pip install --python .venv/impact/bin/python 'torch==2.12.0+cpu' --index-url https://download.pytorch.org/whl/cpu
 uv pip install --python .venv/impact/bin/python itk-impact==0.2.2
-curl -fL https://huggingface.co/VBoussot/impact-torchscript-models/resolve/b0a0f9f4e75e9f768277e7e2bdcc79b08cb9fd0b/MIND/R1D2_3D.pt -o .venv/impact/mind.pt
-echo "a3e42f32645721eb13a2a7f71a3682406f5d95199675e14dc062e3f01360b89d  .venv/impact/mind.pt" | sha256sum -c -
-bash examples/cli/run_regression.sh --impact-model .venv/impact/mind.pt --impact-python .venv/impact/bin/python --impact-spacing 4 --impact-regularization 5
+uv tool install impact-seg-konfai==1.9.0
 ```
 
 With a compatible ITKImpact installation in the active interpreter, omit `--impact-python`. Use `--impact-device cuda` with a CUDA-enabled registration environment. The default sampling spacing is 2 mm. Coarser spacing reduces memory use and can lose small structures.
@@ -131,12 +129,31 @@ The example increases the fine-stage regularization weight from the ITKImpact de
 ```python
 from simcbctgenerator import RegressionPipeline
 from simcbctgenerator.registration import RegistrationConfig
+from simcbctgenerator.registration.impact import mind_model
 
-config = RegistrationConfig(model_path=".venv/impact/mind.pt",
-                            impact_python=".venv/impact/bin/python", spacing_mm=4, regularization=5)
+config = RegistrationConfig(model_path=mind_model(),
+                            impact_python=".venv/impact/bin/python", spacing_mm=2, regularization=5)
 pipeline = RegressionPipeline(use_deformable=True, registration_config=config)
 pair = pipeline.run(ct, "output/impact", cbct_image=measured_cbct,
                     cbct_background=0, crop_to_fov=False)
 ```
 
 `registration/impact_displacement.mha` stores a pull field in LPS millimetres on the full fixed CBCT grid. It samples the rigidly aligned CT when rigid registration is enabled. Keep the rigid parameters too. Check the original CT, rigid CT, warped CT, field and measured CBCT together before using a pair for training. A finite field alone cannot establish anatomical accuracy.
+
+### Pelvic Dice report
+
+Use `--itk-impact` for native deformable registration with the pinned MIND descriptor. Add `--report` to run IMPACT-Seg on the measured CBCT and registered CT, plus the rigid CT when both stages run. The report uses the full common FOV before cropping and scores the unedited registration. Optional `--pelvis-sct` creates a separate air-corrected target. Both the MIND descriptor and pelvic sCT weights are retrieved through the Hugging Face cache.
+
+After installing the registration interpreter and IMPACT-Seg, run
+
+```bash
+uv run --extra pelvis simcbct register test/test_data/ct.nii.gz test/test_data/cbct.nii.gz output/pelvic-review \
+  --cbct-background 0 --itk-impact --impact-python .venv/impact/bin/python \
+  --impact-spacing 2 --impact-regularization 5 --pelvis-sct --report
+```
+
+Open `output/pelvic-review/report.html` locally. The self-contained file contains patient slices, so handle it like the source data. Cyan outlines the registered CT labels and orange outlines the CBCT labels. Each panel shows the axial slice with the largest combined label area. Dice is calculated over the full 3D FOV. The console prints the scores and the directory contains `organ_metrics.json` and, when available, `rigid_metrics.json`.
+
+Review the bladder, small intestine, colon, prostate and seminal vesicles separately from the hip bones, femurs and sacrum. IMPACT-Seg fine-3D has no separate rectum class. Colon overlap cannot establish rectal alignment. Missing labels are marked N/A. A score of zero means both labels were present with no overlap. The scores reflect model agreement and need visual review, especially for small or truncated organs.
+
+Python callers can pass `report=True` to `RegressionPipeline.run`. Set `impact_seg_executable` to override the default `impact-seg-konfai` command. The CLI equivalent is `--impact-seg /path/to/impact-seg-konfai`. Use `--report` alone for a rigid-only review. Without the report flag, registration keeps its existing behavior.

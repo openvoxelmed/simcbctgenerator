@@ -170,6 +170,8 @@ See [standalone Elastix, IMPACT-Seg evaluation and COBRA air copying](docs/api/p
 
 For optional [pelvic sCT inference](docs/api/pipelines.md#optional-pelvic-sct-model), use `uv run --extra pelvis simcbct register ct.nii.gz cbct.nii.gz output/pelvis --pelvis-sct`. The model is downloaded only on request.
 
+Add `--itk-impact --report` to `simcbct register` for a native ITKImpact run with a local HTML review, axial contour overlays and per-organ Dice before and after deformation. See the [pelvic registration setup and example](examples/cli/README.md#pelvic-dice-report).
+
 ## Moving to V2
 
 | Previous workflow | V2 |
