@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-uv run python examples/synthetic.py
-d=output/demo
-uv run simcbct acquire "$d/ct.mha" "$d/scan.npz" --protocol "$d/scan.yaml" --seed 7
-uv run simcbct reconstruct "$d/scan.npz" "$d/corrected.mha"
-uv run simcbct reconstruct "$d/scan.npz" "$d/uncorrected.mha" --no-scatter-correction --no-beam-hardening-correction
+d=${SIMCBCT_DATA:-test/test_data}
+out=${SIMCBCT_OUTPUT:-output/inspection}/cli
+uv run simcbct acquire "$d/ct.nii.gz" "$out/scan.npz" --protocol "${SIMCBCT_PROTOCOL:-pelvis}" --seed 7
+uv run simcbct reconstruct "$out/scan.npz" "$out/corrected.mha"
+uv run simcbct reconstruct "$out/scan.npz" "$out/no_scatter_correction.mha" --no-scatter-correction

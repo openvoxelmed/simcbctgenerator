@@ -1,6 +1,6 @@
 # CLI examples
 
-Run from the repository root. Each script creates a small synthetic case in `output/demo` and overwrites its own demo outputs. Reconstruction and segmentation require CUDA. The regression script uses a CPU phantom and an already aligned pair.
+Run from the repository root with `ct.nii.gz`, `mask.nii.gz` and `cbct.nii.gz` in `test/test_data` or `SIMCBCT_DATA`. Outputs go to `output/inspection/cli` by default. The scan scripts accept `SIMCBCT_PROTOCOL`, and all scripts accept `SIMCBCT_OUTPUT`.
 
 ```bash
 bash examples/cli/run_reconstruction.sh
@@ -8,15 +8,36 @@ bash examples/cli/run_segmentation.sh
 bash examples/cli/run_regression.sh
 ```
 
-To run the individual commands after generating the inputs, use
+The first script compares scatter correction on identical frames. The second uses supplied pelvic labels without automatic segmentation. The third aligns the planning CT to the measured CBCT with rigid registration. It assumes zero padding for this case. Pass `--impact-model` and optionally `--impact-python` to add deformable alignment.
+
+## Native IMPACT registration
+
+Rigid alignment uses SimpleElastix. To add deformable alignment, supply a trusted single-output 3D TorchScript model. The [ITKImpact module](https://pypi.org/project/itk-impact/0.2.2/) computes a coarse displacement and refines it with Adam. This is a different optimizer from the former elastix B-spline configuration. The previous container's fallback parameter map used Mattes mutual information.
+
+The ITKImpact 0.2.2 wheel requires Torch 2.12. To keep the simulation environment intact, use a separate interpreter. This CPU example uses [MIND R1D2](https://huggingface.co/VBoussot/impact-torchscript-models/tree/main/MIND) and a 4 mm registration grid. Only load models you trust.
 
 ```bash
-uv run python examples/synthetic.py
-d=output/demo
-uv run simcbct run "$d/ct.mha" "$d/cbct.mha" --protocol "$d/scan.yaml"
-uv run simcbct segment "$d/ct.mha" output/segmentation --organs left right --labels "$d/labels.mha" --no-auto-segment --protocol "$d/scan.yaml"
-uv run simcbct phantom "$d/ct.mha" "$d/phantom.mha" "$d/texture.mha" --native-grid
-uv run simcbct register "$d/ct.mha" "$d/texture.mha" output/regression --no-rigid
+uv venv --python 3.13 .venv/impact
+uv pip install --python .venv/impact/bin/python 'torch==2.12.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python .venv/impact/bin/python itk-impact==0.2.2
+curl -fL https://huggingface.co/VBoussot/impact-torchscript-models/resolve/b0a0f9f4e75e9f768277e7e2bdcc79b08cb9fd0b/MIND/R1D2_3D.pt -o .venv/impact/mind.pt
+echo "a3e42f32645721eb13a2a7f71a3682406f5d95199675e14dc062e3f01360b89d  .venv/impact/mind.pt" | sha256sum -c -
+bash examples/cli/run_regression.sh --impact-model .venv/impact/mind.pt --impact-python .venv/impact/bin/python --impact-spacing 4 --impact-regularization 5
 ```
 
-Use `simcbct register` with rigid registration enabled for unaligned pairs. It writes `registered_ct.mha`, `cbct_image.mha` and `fov_mask.mha`. Use `simcbct COMMAND --help` for the available options.
+With a compatible ITKImpact installation in the active interpreter, omit `--impact-python`. Use `--impact-device cuda` with a CUDA-enabled registration environment. The default sampling spacing is 2 mm. Coarser spacing reduces memory use and can lose small structures.
+
+The example increases the fine-stage regularization weight from the ITKImpact default of 1.25 to 5. On one local pelvic pair this removed nonpositive Jacobians inside the measured FOV at 4 mm spacing, with lower intensity correlation. Check each case independently. The pipeline warns about nonpositive Jacobians across the full fixed grid and retains the field for review.
+
+```python
+from simcbctgenerator import RegressionPipeline
+from simcbctgenerator.registration import RegistrationConfig
+
+config = RegistrationConfig(model_path=".venv/impact/mind.pt",
+                            impact_python=".venv/impact/bin/python", spacing_mm=4, regularization=5)
+pipeline = RegressionPipeline(use_deformable=True, registration_config=config)
+pair = pipeline.run(ct, "output/impact", cbct_image=measured_cbct,
+                    cbct_background=0, crop_to_fov=False)
+```
+
+`registration/impact_displacement.mha` stores a pull field in LPS millimetres on the full fixed CBCT grid. It samples the rigidly aligned CT when rigid registration is enabled. Keep the rigid parameters too. Check the original CT, rigid CT, warped CT, field and measured CBCT together before using a pair for training. A finite field alone cannot establish anatomical accuracy.

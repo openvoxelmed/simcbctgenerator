@@ -30,7 +30,7 @@ uv run simcbct --help
 uv run python examples/quickstart_example.py
 ```
 
-The example writes a synthetic CT, labels, phantom, YAML and reconstruction under `output/demo/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
+The quickstart reads `test/test_data/ct.nii.gz` or `$SIMCBCT_DATA/ct.nii.gz` and writes the reference CT, YAML and reconstruction under `output/inspection/quickstart/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
 
 ### Load a DICOM planning case
 
@@ -144,25 +144,27 @@ from simcbctgenerator import (
     PhantomConfig, PhantomPipeline,
 )
 
-ct = sitk.ReadImage("output/demo/ct.mha")
-labels = sitk.ReadImage("output/demo/labels.mha")
-sim = ReconstructionPipeline(protocol="output/demo/scan.yaml")
+ct = sitk.ReadImage("test/test_data/ct.nii.gz")
+labels = sitk.ReadImage("test/test_data/mask.nii.gz")
+sim = ReconstructionPipeline(protocol="pelvis")
 scan = sim.acquire(ct, seed=7)
 cbct = scan.reconstruct()
-sitk.WriteImage(scan.projection_image(), "output/demo/detector.mha")
+sitk.WriteImage(scan.projection_image(), "detector.mha")
 
-segment = SegmentationPipeline(["left", "right"], simulator=sim, use_totalsegmentator=False)
+segment = SegmentationPipeline(["bowel", "rectum", "bladder"], simulator=sim, use_totalsegmentator=False)
 dataset = segment.run(ct, mask_image=labels, output_dir="output/segmentation")
 pair = RegressionPipeline(simulator=sim, use_rigid=False).run(ct, "output/pair", seed=7)
 
-phantom = PhantomPipeline(PhantomConfig(phantom_path="output/demo/phantom.mha"), native_grid=True)
+phantom = PhantomPipeline(PhantomConfig(phantom_path="test/test_data/phantom/phantom.mha"))
 texture = phantom.run(ct)
 ```
 
 - **Reconstruction** uses the same class as `Simulator`. Use `run(ct)` for a single CBCT, `acquire(ct)` for replay and `return_result=True` on run or reconstruct for the image and field-of-view mask.
 - **Segmentation** accepts a CT or `patient=patient`. Present label IDs take precedence over patient masks. Missing IDs fall back to patient masks, then optional automatic segmentation. The default label IDs follow organ order from 1. Set `priority=[3, 7]` for explicit IDs. Larger IDs win overlaps. Labels use nearest-neighbor resampling. With motion they describe the reference anatomy. Output includes `label_mask`, `simulated_cbct`, `resampled_ct`, `fov_mask` and CT-space `organ_masks`. A directory saves the first four when available.
-- **Regression** simulates a target when `cbct_image` is omitted. For an existing pair use `RegressionPipeline().run(ct, "output/pair", cbct_image=cbct)` in a common physical frame. Rigid registration is enabled by default. Deformable registration requires Docker and `use_deformable=True`. With both off the CT is resampled to the target grid. The API returns `registered_ct`, `cbct_image`, `fov_mask` and `transform_path`. Set `crop_to_fov=False` to keep the full grid.
+- **Regression** simulates a target when `cbct_image` is omitted. For an existing pair use `RegressionPipeline().run(ct, "output/pair", cbct_image=cbct)` in a common physical frame. Rigid registration is enabled by default. For deformable registration use native ITKImpact with `use_deformable=True` and a model configuration. With both off the CT is resampled to the target grid. The API returns `registered_ct`, `cbct_image`, `fov_mask` and `transform_path`. Set `crop_to_fov=False` to keep the full grid.
 - **Phantom** applies a water-normalized measurement and background noise directly in image space. The measurement must contain values above the configured water threshold. The default grid is 410 × 410 × 66 at 1 × 1 × 4 mm. Use `native_grid=True` to preserve the measurement size and spacing. Pass `simulator=phantom` to segmentation for a CPU workflow. Projection physics and correction switches apply only to the projection method.
+
+See [real-data inspection tests](examples/README.md) and [native IMPACT setup](examples/cli/README.md#native-impact-registration).
 
 ## Moving to V2
 

@@ -1,16 +1,26 @@
 # Examples
 
-Run these scripts from the repository root with `uv run python examples/<script>`. The five pipeline examples generate their own inputs and write under `output/`. The small 24-view setup tests execution and geometry. Use a scanner protocol for full acquisitions.
+## Real-data functional tests
 
-| Script | Result |
-| --- | --- |
-| `quickstart_example.py` | Synthetic inputs, YAML and CBCT |
-| `api_pipeline_example.py` | Replayable acquisition, detector stack and paired scatter corrections |
-| `api_segmentation_example.py` | Supplied labels on the reconstructed grid |
-| `multi_organ_segmentation.py` | CPU phantom with named masks and custom IDs |
-| `api_regression_example.py` | Simulated CBCT paired with a resampled CT |
+Use the local inspection case under `test/test_data` or set `SIMCBCT_DATA` to a directory with the same layout. The images are excluded from Git. The original shared pelvic inputs are [CT](https://drive.google.com/file/d/1_-21jA2ayIAa1FuwW-6O1anqmF5E9_9k/view), [labels](https://drive.google.com/file/d/1TNr9E3lpNsRTkqpCd7xBnZL5ovnc9PCz/view) and [CBCT](https://drive.google.com/file/d/1AhsZ8Q93TVK4ncLlhSHpnYieMvdiTeK3/view). The thoracic case and measured phantom are separate local inputs.
 
-See the [CLI examples](cli/README.md) for shell commands. The separate fitting examples below require your own inputs.
+Run a script from the repository root with `uv run python examples/quickstart_example.py` or run all five with the command below. Results stay in `output/inspection/` for review in 3D Slicer. Set `SIMCBCT_OUTPUT` to keep different runs separate. Repeated runs replace files of the same name. Allow about 1.5 GiB for these examples.
+
+```bash
+SIMCBCT_REAL=1 uv run pytest -q test/test_pipelines.py -k real_examples
+```
+
+| Script | Required files | What to inspect |
+| --- | --- | --- |
+| `quickstart_example.py` | `ct.nii.gz` | Overlay `quickstart/reference_ct.mha` and `cbct.mha` in physical coordinates. |
+| `api_pipeline_example.py` | `ct.nii.gz` | Compare `reconstruction/scatter_correction_True.mha` and `scatter_correction_False.mha` with the same window. Replay `scan.npz` to change corrections. |
+| `api_segmentation_example.py` | `ct.nii.gz`, `mask.nii.gz` | Overlay `segmentation/label_mask.mha` on `simulated_cbct.mha`. The pelvic protocol expects bowel 1, rectum 2 and bladder 3. |
+| `api_regression_example.py` | `ct.nii.gz`, `cbct.nii.gz` | Inspect `regression/registered_ct.mha` against the measured `cbct_image.mha`. The example assumes zero padding outside the measured FOV. |
+| `multi_organ_segmentation.py` | `thorax/ct.mha`, `thorax/mask.mha`, `phantom/phantom.mha` | Check `phantom/label_mask.mha` against the simulated image. Labels are heart 1, aorta 2, lung 3 and spine 4. |
+
+The first three use CUDA and the full Elekta pelvis protocol by default. Override with `SIMCBCT_PROTOCOL` (preset or YAML). The last two run on CPU. The synthetic fixture remains available for fast automated tests. Missing real data produces an error when inspection tests are enabled.
+
+See the [CLI examples](cli/README.md) for registration setup.
 
 ## Differentiable thorax motion
 

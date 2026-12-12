@@ -10,6 +10,6 @@ uv run simcbct --help
 uv run python examples/quickstart_example.py
 ```
 
-The example writes a synthetic CT, labels, phantom, YAML and reconstruction under `output/demo/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
+The quickstart reads `test/test_data/ct.nii.gz` or `$SIMCBCT_DATA/ct.nii.gz` and writes the reference CT, YAML and reconstruction under `output/inspection/quickstart/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
 
-Inspect available protocols with `uv run simcbct protocols`. Run the [CLI examples](examples.md) with the generated files, or [load a planning case](api/patient.md).
+Inspect available protocols with `uv run simcbct protocols`. Run the [CLI examples](examples.md) with the local case, or [load a planning case](api/patient.md).

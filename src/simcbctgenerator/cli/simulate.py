@@ -50,12 +50,35 @@ def main(argv=None):
     )
     register.add_argument("input", type=Path)
     register.add_argument("cbct", type=Path)
+    register.add_argument(
+        "--cbct-background",
+        type=float,
+        help="Known padding value outside the measured field of view",
+    )
     register.add_argument("output", type=Path, help="Directory for aligned images")
     register.add_argument(
         "--rigid", action=argparse.BooleanOptionalAction, default=True
     )
     register.add_argument(
-        "--deformable", action="store_true", help="Enable Docker registration"
+        "--impact-model",
+        type=Path,
+        help="Enable deformable registration with a trusted 3D TorchScript feature model",
+    )
+    register.add_argument(
+        "--impact-python", type=Path, help="Python interpreter with itk-impact"
+    )
+    register.add_argument("--impact-device", choices=["cpu", "cuda"], default="cpu")
+    register.add_argument(
+        "--impact-spacing",
+        type=float,
+        default=2.0,
+        help="Registration grid spacing in mm",
+    )
+    register.add_argument(
+        "--impact-regularization",
+        type=float,
+        default=1.25,
+        help="IMPACT fine-stage regularization weight",
     )
     for command, help_text in [
         ("segment", "Simulate CBCT and resample supplied or generated labels"),
@@ -173,14 +196,27 @@ def main(argv=None):
         else:
             from .. import RegressionPipeline
 
+            from ..registration import RegistrationConfig
+
+            if args.impact_python and not args.impact_model:
+                parser.error("--impact-python requires --impact-model")
             pipeline = RegressionPipeline(
-                use_rigid=args.rigid, use_deformable=args.deformable
+                use_rigid=args.rigid,
+                use_deformable=args.impact_model is not None,
+                registration_config=RegistrationConfig(
+                    model_path=args.impact_model,
+                    impact_python=args.impact_python,
+                    device=args.impact_device,
+                    spacing_mm=args.impact_spacing,
+                    regularization=args.impact_regularization,
+                ),
             )
             args.output.mkdir(exist_ok=True, parents=True)
             results = pipeline.run(
                 sitk.ReadImage(str(args.input)),
                 args.output,
                 sitk.ReadImage(str(args.cbct)),
+                cbct_background=args.cbct_background,
             )
             for key in ("cbct_image", "registered_ct", "fov_mask"):
                 sitk.WriteImage(results[key], str(args.output / f"{key}.mha"))

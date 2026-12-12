@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import runpy
+import os
 import numpy as np
 import pytest
 import SimpleITK as sitk
@@ -28,8 +29,20 @@ def read(path):
 
 
 def test_phantom_and_registration(demo):
-    runpy.run_path(str(EXAMPLES / "multi_organ_segmentation.py"))
-    labels = read("output/phantom/label_mask.mha")
+    from simcbctgenerator import PhantomConfig, PhantomPipeline
+
+    backend = PhantomPipeline(
+        PhantomConfig(phantom_path=str(demo / "phantom.mha")), native_grid=True
+    )
+    mask = read(demo / "labels.mha")
+    mask = sitk.ChangeLabel(mask, {1: 3, 2: 7})
+    pipeline = SegmentationPipeline(
+        ["left", "right"],
+        priority=[3, 7],
+        simulator=backend,
+        use_totalsegmentator=False,
+    )
+    labels = pipeline.run(read(demo / "ct.mha"), mask_image=mask)["label_mask"]
     assert set(np.unique(sitk.GetArrayFromImage(labels))) == {0, 3, 7}
     main(
         [
@@ -97,20 +110,53 @@ def test_cli_segmentation(demo):
 
 
 @cuda
+def test_simulated_regression_pair(demo):
+    from simcbctgenerator import RegressionPipeline
+
+    sim = Simulator(protocol=demo / "scan.yaml")
+    pair = RegressionPipeline(simulator=sim, use_rigid=False).run(
+        read(demo / "ct.mha"), "pair", seed=7
+    )
+    assert pair["registered_ct"].IsSameImageGeometryAs(pair["cbct_image"])
+    assert not list(Path.cwd().rglob("*.mhd"))
+
+
+@pytest.mark.skipif(
+    os.getenv("SIMCBCT_REAL") != "1",
+    reason="Set SIMCBCT_REAL=1 for persistent patient inspection outputs",
+)
 @pytest.mark.parametrize(
     ("script", "output"),
     [
-        ("quickstart", "demo/cbct"),
-        ("api_pipeline", "demo/scatter_correction_False"),
-        ("api_segmentation", "segmentation/label_mask"),
-        ("api_regression", "regression/registered_ct"),
+        ("quickstart_example", "quickstart/cbct"),
+        ("api_pipeline_example", "reconstruction/scatter_correction_False"),
+        ("api_segmentation_example", "segmentation/label_mask"),
+        ("api_regression_example", "regression/registered_ct"),
+        ("multi_organ_segmentation", "phantom/label_mask"),
     ],
 )
-def test_examples(demo, script, output):
-    runpy.run_path(str(EXAMPLES / f"{script}_example.py"))
-    image = read(f"output/{output}.mha")
-    assert np.ptp(sitk.GetArrayFromImage(image).astype(float)) > 0
-    assert not list(Path.cwd().rglob("*.mhd"))
+def test_real_examples(script, output, monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    from case_data import OUTPUT
+
+    runpy.run_path(str(EXAMPLES / f"{script}.py"))
+    image = read(OUTPUT / f"{output}.mha")
+    array = sitk.GetArrayFromImage(image)
+    assert np.isfinite(array).all() and np.ptp(array.astype(float)) > 0
+    if output.endswith("label_mask"):
+        assert image.IsSameImageGeometryAs(
+            read(OUTPUT / Path(output).parent / "simulated_cbct.mha")
+        )
+        assert set(np.unique(array)) == set(range(5 if "phantom" in output else 4))
+    if "reconstruction" in output:
+        corrected = read(OUTPUT / "reconstruction/scatter_correction_True.mha")
+        assert image.IsSameImageGeometryAs(corrected)
+        assert np.any(array != sitk.GetArrayViewFromImage(corrected))
+    if "regression" in output:
+        assert image.IsSameImageGeometryAs(read(OUTPUT / "regression/cbct_image.mha"))
+        assert set(
+            np.unique(sitk.GetArrayFromImage(read(OUTPUT / "regression/fov_mask.mha")))
+        ) == {0, 1}
 
 
 def test_only_missing_organs_reach_auto_segmentation(demo, monkeypatch):
@@ -155,3 +201,42 @@ def test_rigid_registration_keeps_working_directory_clean(demo):
     assert Path("pair/registration/RigidTransformParameters.0.txt").is_file()
     assert not Path("TransformParameters.0.txt").exists()
     assert not Path("result.0.nii").exists()
+
+
+def test_native_impact_applies_physical_field(demo, monkeypatch):
+    from simcbctgenerator import RegressionPipeline
+    from simcbctgenerator.registration import (
+        RegistrationConfig,
+        RegistrationError,
+        impact,
+    )
+
+    ct = read(demo / "ct.mha")
+    pipe = RegressionPipeline(use_rigid=False, use_deformable=True)
+    with pytest.raises(RegistrationError, match="TorchScript"):
+        pipe.run(ct, "pair", ct)
+    model = demo / "test.pt"
+    model.touch()
+    pipe.registration_config = RegistrationConfig(model_path=model, spacing_mm=4)
+
+    def displacement(
+        fixed, moving, model_path, field_path, device, spacing, regularization
+    ):
+        assert model_path == model
+        grid = read(fixed)
+        field = np.zeros((*grid.GetSize()[::-1], 3), dtype=np.float32)
+        field[..., 0] = 4
+        image = sitk.GetImageFromArray(field, isVector=True)
+        image.CopyInformation(grid)
+        sitk.WriteImage(image, str(field_path))
+
+    monkeypatch.setattr(impact, "register", displacement)
+    import itk
+
+    monkeypatch.setattr(itk, "ImpactCoarseRegistration", object(), raising=False)
+    result = pipe.run(ct, "pair", ct, crop_to_fov=False)
+    assert read(result["transform_path"]).IsSameImageGeometryAs(ct)
+    np.testing.assert_array_equal(
+        sitk.GetArrayFromImage(result["registered_ct"])[:, :, :-1],
+        sitk.GetArrayFromImage(ct)[:, :, 1:],
+    )

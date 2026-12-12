@@ -32,7 +32,6 @@ from ..patient import Patient
 from simcbctgenerator.registration import (
     RegistrationConfig,
     RegistrationEngine,
-    assert_docker_prerequisites,
 )
 
 from simcbctgenerator.utils.fov import create_circular_mask_per_slice
@@ -108,32 +107,26 @@ class RegressionPipeline:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Fail fast if the deformable stage would later invoke Docker without the
-        # required image available — users otherwise see a swallowed subprocess error.
-        if self.use_deformable:
-            assert_docker_prerequisites()
-
-        reg_config = self.registration_config or RegistrationConfig()
-        engine = RegistrationEngine(reg_config)
-
-        try:
-            registered_ct, transform_file = engine.register_ct_to_cbct(
-                ct_image=ct_image,
-                cbct_image=cbct_image,
-                output_dir=output_dir,
-                use_rigid=self.use_rigid,
-                use_deformable=self.use_deformable,
-                fixed_mask=fixed_mask,
-                moving_mask=moving_mask,
-            )
-        finally:
-            engine.cleanup_persistent_data_dir()
-
-        logger.info("CT-to-CBCT registration complete")
-        return registered_ct, transform_file
+        engine = RegistrationEngine(self.registration_config or RegistrationConfig())
+        return engine.register_ct_to_cbct(
+            ct_image,
+            cbct_image,
+            output_dir,
+            use_rigid=self.use_rigid,
+            use_deformable=self.use_deformable,
+            fixed_mask=fixed_mask,
+            moving_mask=moving_mask,
+        )
 
     def run(
-        self, ct_image, output_dir, cbct_image=None, *, crop_to_fov=True, **options
+        self,
+        ct_image,
+        output_dir,
+        cbct_image=None,
+        *,
+        crop_to_fov=True,
+        cbct_background=None,
+        **options,
     ):
         output_dir = Path(output_dir)
         if cbct_image is None:
@@ -148,7 +141,13 @@ class RegressionPipeline:
         else:
             if options:
                 raise ValueError("Simulation options require a simulated CBCT")
-            target_cbct, fov_mask = cbct_image, _create_fov_mask(cbct_image)
+            target_cbct = cbct_image
+            # Measured data may use a scanner-specific padding value outside the FOV.
+            fov_mask = (
+                _create_fov_mask(cbct_image)
+                if cbct_background is None
+                else sitk.BinaryFillhole(cbct_image != cbct_background)
+            )
 
         logger.info("Registering CT to CBCT")
         reg_output = output_dir / "registration"

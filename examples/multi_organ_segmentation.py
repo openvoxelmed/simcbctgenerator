@@ -1,21 +1,14 @@
-"""Use the phantom method with named masks. Runs on CPU."""
+"""Inspect thoracic labels with a measured phantom. Runs on CPU."""
 
-from simcbctgenerator import (
-    Patient,
-    PhantomConfig,
-    PhantomPipeline,
-    SegmentationPipeline,
-)
-from synthetic import case, write_case
+from simcbctgenerator import PhantomConfig, PhantomPipeline, SegmentationPipeline
+from case_data import folder, path, read
 
-folder = write_case()
-ct, labels, _ = case()
-patient = Patient.from_images(ct)
-patient.mask_dictionary.update(left=labels == 1, right=labels == 2)
-phantom = PhantomPipeline(
-    PhantomConfig(phantom_path=str(folder / "phantom.mha")), native_grid=True
-)
+phantom = PhantomPipeline(PhantomConfig(phantom_path=str(path("phantom/phantom.mha"))))
 pipeline = SegmentationPipeline(
-    ["left", "right"], priority=[3, 7], simulator=phantom, use_totalsegmentator=False
+    ["heart", "aorta", "lung", "spine"], simulator=phantom, use_totalsegmentator=False
 )
-pipeline.run(patient=patient, output_dir="output/phantom")
+pipeline.run(
+    read("thorax/ct.mha"),
+    mask_image=read("thorax/mask.mha"),
+    output_dir=folder("phantom"),
+)

@@ -1,10 +1,12 @@
-"""Reconstruct a small CT with the same YAML used by the CLI examples."""
+"""Inspect a pelvic CT reconstruction alongside its isocenter-relative reference."""
 
 import SimpleITK as sitk
-from simcbctgenerator import Simulator
-from synthetic import write_case
+from simcbctgenerator import Patient
+from case_data import read, folder, simulator
 
-folder = write_case()
-sim = Simulator(protocol=folder / "scan.yaml")
-ct = sitk.ReadImage(str(folder / "ct.mha"))
-sitk.WriteImage(sim.run(ct, seed=7), str(folder / "cbct.mha"))
+out = folder("quickstart")
+patient = Patient.from_images(read("ct.nii.gz"))
+sim = simulator()
+(out / "scan.yaml").write_text(sim.config.to_yaml())
+sitk.WriteImage(patient.ct_image, str(out / "reference_ct.mha"))
+sitk.WriteImage(sim.run(patient, seed=7), str(out / "cbct.mha"))

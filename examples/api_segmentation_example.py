@@ -1,12 +1,14 @@
-"""Map two supplied labels onto the reconstruction grid."""
+"""Inspect supplied pelvic labels on the simulated CBCT grid."""
 
-from simcbctgenerator import SegmentationPipeline, Simulator
-from synthetic import case, protocol
+from simcbctgenerator import SegmentationPipeline
+from case_data import read, folder, simulator
 
-ct, labels, _ = case()
 pipeline = SegmentationPipeline(
-    ["left", "right"],
-    simulator=Simulator(config=protocol()),
-    use_totalsegmentator=False,
+    ["bowel", "rectum", "bladder"], simulator=simulator(), use_totalsegmentator=False
 )
-pipeline.run(ct, mask_image=labels, output_dir="output/segmentation")
+pipeline.run(
+    read("ct.nii.gz"),
+    mask_image=read("mask.nii.gz"),
+    output_dir=folder("segmentation"),
+    seed=7,
+)

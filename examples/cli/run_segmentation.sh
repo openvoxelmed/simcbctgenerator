@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-uv run python examples/synthetic.py
-d=output/demo
-uv run simcbct segment "$d/ct.mha" output/segmentation --organs left right --labels "$d/labels.mha" --no-auto-segment --protocol "$d/scan.yaml" --seed 7
+d=${SIMCBCT_DATA:-test/test_data}
+out=${SIMCBCT_OUTPUT:-output/inspection}/cli
+uv run simcbct segment "$d/ct.nii.gz" "$out/segmentation" --organs bowel rectum bladder --labels "$d/mask.nii.gz" --no-auto-segment --protocol "${SIMCBCT_PROTOCOL:-pelvis}" --seed 7

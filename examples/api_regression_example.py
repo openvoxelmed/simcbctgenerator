@@ -1,14 +1,16 @@
-"""Generate a simulated regression pair. The static CT already shares the isocenter."""
+"""Register the planning CT to the measured CBCT and inspect full-grid outputs."""
 
-from pathlib import Path
 import SimpleITK as sitk
-from simcbctgenerator import RegressionPipeline, Simulator
-from synthetic import case, protocol
+from simcbctgenerator import RegressionPipeline
+from case_data import read, folder
 
-ct, _, _ = case()
-folder = Path("output/regression")
-folder.mkdir(exist_ok=True, parents=True)
-pipeline = RegressionPipeline(simulator=Simulator(config=protocol()), use_rigid=False)
-pair = pipeline.run(ct, folder, seed=7)
+out = folder("regression")
+pair = RegressionPipeline().run(
+    read("ct.nii.gz"),
+    out,
+    cbct_image=read("cbct.nii.gz"),
+    crop_to_fov=False,
+    cbct_background=0,
+)
 for key in ("cbct_image", "registered_ct", "fov_mask"):
-    sitk.WriteImage(pair[key], str(folder / f"{key}.mha"))
+    sitk.WriteImage(pair[key], str(out / f"{key}.mha"))
