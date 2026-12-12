@@ -53,7 +53,7 @@ def main(argv=None):
     register.add_argument(
         "--cbct-background",
         type=float,
-        help="Known padding value outside the measured field of view",
+        help="Known CBCT padding value to exclude from rigid alignment and evaluation",
     )
     register.add_argument("output", type=Path, help="Directory for aligned images")
     register.add_argument(

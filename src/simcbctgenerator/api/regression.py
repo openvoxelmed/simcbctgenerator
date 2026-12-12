@@ -139,6 +139,8 @@ class RegressionPipeline:
     ):
         """Register first, measure organ agreement on unedited volumes, then optionally build a virtual CT.
 
+        Set cbct_background to exclude known exterior padding from rigid alignment
+        and evaluation. Enclosed voxels of the same value stay in the field of view.
         All auxiliary images must share the full fixed grid. Supply a corrected HU
         image for COBRA blending. Explicit label maps override IMPACT-Seg per input.
         Set report=True for an HTML overlay report and per-organ scores. A rigid
@@ -185,6 +187,9 @@ class RegressionPipeline:
         registered_ct, transform_path = self.register_ct_to_cbct(
             ct_image=ct_image,
             cbct_image=target_cbct,
+            fixed_mask=fov_mask
+            if cbct_image is not None and cbct_background is not None
+            else None,
             output_dir=reg_output,
         )
 

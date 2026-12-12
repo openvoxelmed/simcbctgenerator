@@ -250,3 +250,24 @@ def test_report_compares_rigid_before_deformation(tmp_path, monkeypatch):
         html.index("Measured CBCT") < html.index("Rigid CT") < html.index("Deformed CT")
     )
     assert html.count("<div hidden>") == cbct.GetDepth() - 1
+
+
+@pytest.mark.parametrize("background", [None, 0])
+def test_rigid_mask_uses_only_explicit_padding(tmp_path, monkeypatch, background):
+    ct, cbct = pair()
+    cbct[:, :4, :] = 0
+    cbct[20, 20, 8] = 0
+    pipe = RegressionPipeline()
+
+    def register(**kwargs):
+        mask = kwargs["fixed_mask"]
+        if background is None:
+            assert mask is None
+        else:
+            assert mask.IsSameImageGeometryAs(cbct)
+            assert mask[20, 0, 8] == 0
+            assert mask[20, 20, 8] == 1
+        return ct, None
+
+    monkeypatch.setattr(pipe, "register_ct_to_cbct", register)
+    pipe.run(ct, tmp_path, cbct, cbct_background=background)
