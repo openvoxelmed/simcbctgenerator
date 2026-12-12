@@ -62,6 +62,8 @@ def test_replay(tmp_path):
     scan = Simulator(config=small_config()).acquire(water(), seed=12)
     path = tmp_path / "frames.npz"
     scan.save(path)
+    settings = Simulator(protocol=tmp_path / "frames.npz.simulation.yaml").config
+    assert settings.model_dump() == scan.config.model_dump()
     replay = Acquisition.load(path)
     assert replay.seed == 12
     assert replay.scatter.shape == (3, 96, 96)
@@ -78,6 +80,7 @@ def test_replay(tmp_path):
     np.testing.assert_array_equal(corrected, scan.line_integrals())
     out = tmp_path / "corrected.mha"
     main(["reconstruct", str(path), str(out)])
+    assert (tmp_path / "corrected.mha.simulation.yaml").is_file()
     assert sitk.ReadImage(str(out)).GetSize() == (48, 48, 48)
 
 
@@ -113,7 +116,7 @@ def test_zero_motion_polychromatic(monkeypatch):
 
 @cuda
 def test_cli_acquire(tmp_path, monkeypatch):
-    monkeypatch.setattr("simcbctgenerator.simulator.scanner_config", small_config)
+    monkeypatch.setattr("simcbctgenerator.utils.protocols.scanner_config", small_config)
     ct = tmp_path / "ct.mha"
     sitk.WriteImage(water(), str(ct))
     archive = tmp_path / "scan.npz"

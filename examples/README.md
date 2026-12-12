@@ -7,7 +7,7 @@ The examples cover the main framework workflows and differentiable motion.
 Run:
 
 ```bash
-uv run --extra motion python examples/api_differentiable_motion_example.py
+uv run python examples/api_differentiable_motion_example.py
 ```
 
 Uses the real CT and organ labels in `test/test_data/thorax/ct.mha` and

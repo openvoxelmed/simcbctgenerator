@@ -1,0 +1,29 @@
+schema_version: 2
+scanner: elekta_xvi
+name: reconstruction_synthrad
+physics:
+  photon_flux: 416000.0
+  mas: 1.6
+  kv: 120.0
+  saturation_factor: 1.0
+  photon_gain: 1.0
+geometry:
+  detector_offset: -115.0
+  detector_size_h: 409.6
+  detector_size_w: 409.6
+  detector_pixels_h: 512
+  detector_pixels_w: 512
+  angle_increments: 0.54545
+reconstruction:
+  recon_size:
+  - 410
+  - 66
+  - 410
+  recon_origin:
+  - -204.5
+  - -130.0
+  - -204.5
+  recon_spacing:
+  - 1.0
+  - 4.0
+  - 1.0

@@ -27,6 +27,7 @@ import numpy as np
 
 # Import PhysicsConfig from config.py to ensure single source of truth
 from .config import PhysicsConfig, CBCTSystemConfig
+from .protocols import MANUFACTURER_DEFAULTS
 import logging
 
 logger = logging.getLogger(__name__)
@@ -113,64 +114,6 @@ ELEKTA_XVI_PHYSICAL_BEAM = dict(
 )
 
 
-# Manufacturer-specific default parameters
-MANUFACTURER_DEFAULTS = {
-    'elekta': {
-        'spr': 1.6,
-        'saturation_factor': 2.0,
-        'bp_amplitude': 1.07,
-        'bp_std': 522.0,
-        'bp_floor': 0.0,
-        'bp_ds_edge1': 0.0, 'bp_ds_slope1': 0.0, 'bp_ds_Afloor': 0.0,
-        'bp_ds_edge2': 0.0, 'bp_ds_slope2': 0.0,
-        'source_detector_distance': 1536.0,
-        'source_origin_distance': 1000.0,
-        'detector_offset': -115.0,
-        # XVI S20 full rotation ~120 s / ~660 frames
-        'time_per_projection': 0.18,
-        # photon_gain calibrated so that spekpy × photon_gain matches the
-        # hand-calibrated ini value (4.16e5).
-        # spekpy at 120 kV / 1536 mm SDD / 13.5 mm Al → ~4.888e5 ph/mm²/mAs
-        # → photon_gain = 4.16e5 / 4.888e5 ≈ 0.851
-        'photon_gain': 0.851,
-        'inherent_filtration_al_mm': 0.0,
-        # Elekta XVI uses an aluminium flat filter
-        'filtration_material': 'Al',
-        'filtration_mm': 13.5,
-    },
-    'varian': {
-        'spr': 1.3,
-        'saturation_factor': 1.0,
-        'bp_amplitude': 2.0,
-        'bp_std': 126.0,
-        'bp_floor': 0.25,
-        # Double-sigmoid fit to FilterBowtie.xim (replaces Gaussian + hard floor for Varian).
-        # Edges in code-x convention: x = linspace(-pw*ps/2, pw*ps/2, pw) + offset.
-        # slope converted from px → mm: slope_mm = slope_px / 0.388
-        'bp_ds_edge1': -187.9,   # mm  (pixel ~440 from detector left edge)
-        'bp_ds_slope1':  0.0833, # 1/mm (0.0323 px^-1 / 0.388 mm/px)
-        'bp_ds_Afloor':  0.158,  # floor/peak ratio (0.1604/1.0161 from fit)
-        'bp_ds_edge2': -144.9,   # mm  (pixel ~551 from detector left edge)
-        'bp_ds_slope2': -0.0253, # 1/mm (-0.0098 px^-1 / 0.388 mm/px)
-        'source_detector_distance': 1500.0,
-        'source_origin_distance': 1000.0,
-        'detector_offset': -160.0,
-        # OBI full rotation ~120 s / ~900 frames
-        'time_per_projection': 0.13,
-        # Varian OBI uses a Ti flat filter (0.4 mm) — NOT aluminium.
-        # spekpy at 120 kV / 1500 mm SDD / 0.4 mm Ti → ~1.570e6 ph/mm²/mAs.
-        # The remaining gap to the calibrated ini value (4.16e6) is absorbed
-        # by photon_gain, which represents the higher CsI scintillator / DQE
-        # efficiency of the Varian flat-panel detector vs the Elekta reference.
-        # photon_gain = 4.16e6 / 1.570e6 ≈ 2.65
-        'photon_gain': 2.65,
-        'inherent_filtration_al_mm': 2.5,
-        'filtration_material': 'Ti',
-        'filtration_mm': 0.4,
-    }
-}
-
-
 def load_cbct_physics_from_yaml(yaml_path: Path) -> PhysicsConfig:
     """Load CBCT physics configuration from A001-style metadata.yaml.
 
@@ -197,41 +140,15 @@ def load_cbct_physics_from_yaml(yaml_path: Path) -> PhysicsConfig:
 
     cbct = metadata.get('cbct', {})
 
-    # Determine manufacturer and get defaults
-    manufacturer = cbct.get('Manufacturer', 'Elekta').lower()
-    if 'varian' in manufacturer:
-        defaults = MANUFACTURER_DEFAULTS['varian']
-    else:
-        # Default to Elekta for Elekta, Siemens, or unknown
-        defaults = MANUFACTURER_DEFAULTS['elekta']
-
+    manufacturer = cbct.get("Manufacturer", "Elekta").lower()
+    scanner = CBCTSystemConfig.for_vendor("varian" if "varian" in manufacturer else "elekta")
     # Extract and map parameters
     kv = float(cbct.get('TubeVoltage', 120))
     tube_current = float(cbct.get('TubeCurrent', 40))  # mA
     pulse_length = float(cbct.get('PulseLength', 40))  # ms
     mAs = tube_current * pulse_length / 1000.0  # Convert ms to seconds
 
-    return PhysicsConfig(
-        photon_flux=None,  # Will be computed by spekpy at runtime
-        spr=defaults['spr'],
-        mAs=mAs,
-        kv=kv,
-        saturation_factor=defaults['saturation_factor'],
-        bp_amplitude=defaults['bp_amplitude'],
-        bp_std=defaults['bp_std'],
-        bp_floor=defaults['bp_floor'],
-        bp_ds_edge1=defaults.get('bp_ds_edge1', 0.0),
-        bp_ds_slope1=defaults.get('bp_ds_slope1', 0.0),
-        bp_ds_Afloor=defaults.get('bp_ds_Afloor', 0.0),
-        bp_ds_edge2=defaults.get('bp_ds_edge2', 0.0),
-        bp_ds_slope2=defaults.get('bp_ds_slope2', 0.0),
-        photon_gain=defaults['photon_gain'],
-        inherent_filtration_al_mm=defaults.get('inherent_filtration_al_mm', 0.0),
-        filtration_material=defaults['filtration_material'],
-        filtration_mm=defaults['filtration_mm'],
-        threads=8,
-        max_block_index=200
-    )
+    return PhysicsConfig.model_validate({**scanner.physics.model_dump(), "mAs": mAs, "kv": kv})
 
 
 def load_geometry_from_yaml(yaml_path: Path) -> Dict[str, Any]:

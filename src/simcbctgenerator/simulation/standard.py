@@ -16,9 +16,7 @@ from simcbctgenerator.generate_4d_ct import FourDCTGenerator
 from simcbctgenerator.generate_projections import DRRGenerator
 from simcbctgenerator.utils.config import (
     CBCTSystemConfig,
-    GeometryConfig,
     MotionConfig,
-    ReconstructionVolumeConfig,
     Vendor,
     sample_motion_config,
 )
@@ -68,95 +66,34 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
         geometry_xml: Optional[Union[str, Path]] = None,
         metadata_yaml: Optional[Union[str, Path]] = None,
     ) -> CBCTSystemConfig:
-        vendor_defaults = MANUFACTURER_DEFAULTS[self.vendor.value]
-        system_config = CBCTSystemConfig.for_vendor(self.vendor)
-
-        physics_updates = {
-            "threads": self.threads,
-            "max_block_index": self.max_block_index,
-            "polychromatic": self.polychromatic,
-            "no_scatter": self.no_scatter,
-            "no_noise": self.no_noise,
-        }
-
-        system_config = system_config.with_physics(**physics_updates)
-
+        system_config = CBCTSystemConfig.for_vendor(self.vendor).with_physics(
+            threads=self.threads,
+            max_block_index=self.max_block_index,
+            polychromatic=self.polychromatic,
+            no_scatter=self.no_scatter,
+            no_noise=self.no_noise,
+        )
         if metadata_yaml is not None:
-            metadata_yaml = Path(metadata_yaml)
-            physics = load_cbct_physics_from_yaml(metadata_yaml)
-            physics = physics.model_copy(update={
-                "spr": vendor_defaults["spr"],
-                "saturation_factor": vendor_defaults["saturation_factor"],
-                "bp_amplitude": vendor_defaults["bp_amplitude"],
-                "bp_std": vendor_defaults["bp_std"],
-                "bp_floor": vendor_defaults["bp_floor"],
-                "bp_ds_edge1": vendor_defaults.get("bp_ds_edge1", 0.0),
-                "bp_ds_slope1": vendor_defaults.get("bp_ds_slope1", 0.0),
-                "bp_ds_Afloor": vendor_defaults.get("bp_ds_Afloor", 0.0),
-                "bp_ds_edge2": vendor_defaults.get("bp_ds_edge2", 0.0),
-                "bp_ds_slope2": vendor_defaults.get("bp_ds_slope2", 0.0),
-                "photon_gain": vendor_defaults["photon_gain"],
-                "inherent_filtration_al_mm": vendor_defaults.get("inherent_filtration_al_mm", 0.0),
-                "filtration_material": vendor_defaults["filtration_material"],
-                "filtration_mm": vendor_defaults["filtration_mm"],
-                "threads": self.threads,
-                "max_block_index": self.max_block_index,
-                "polychromatic": self.polychromatic,
-                "no_scatter": self.no_scatter,
-                "no_noise": self.no_noise,
-            })
-            system_config = system_config.model_copy(update={"physics": physics})
-
-            geometry = load_geometry_from_yaml(metadata_yaml)
-            system_config = system_config.model_copy(update={
-                "geometry": GeometryConfig(
-                    detector_offset=geometry["detector_offset_x"],
-                    source_origin_distance=vendor_defaults["source_origin_distance"],
-                    source_detector_distance=vendor_defaults["source_detector_distance"],
-                    detector_size_h=geometry["detector_size_h"],
-                    detector_size_w=geometry["detector_size_w"],
-                    detector_pixels_h=geometry["detector_pixels_h"],
-                    detector_pixels_w=geometry["detector_pixels_w"],
-                    start_angle=0.0,
-                    end_angle=360.0,
-                    angle_increments=1.0,
-                    geometry_xml_path=system_config.geometry.geometry_xml_path,
-                ),
-                "reconstruction_volume": ReconstructionVolumeConfig(
-                    recon_size=geometry["recon_size"],
-                    recon_origin=geometry["recon_origin"],
-                    recon_spacing=geometry["recon_spacing"],
-                ),
-            })
+            # Measured exposure and panel dimensions override the selected scanner.
+            physics = load_cbct_physics_from_yaml(Path(metadata_yaml))
+            geometry = load_geometry_from_yaml(Path(metadata_yaml))
+            system_config = system_config.with_physics(mAs=physics.mAs, kv=physics.kv)
+            system_config = system_config.with_geometry(
+                detector_offset=geometry["detector_offset_x"],
+                detector_size_h=geometry["detector_size_h"],
+                detector_size_w=geometry["detector_size_w"],
+                detector_pixels_h=geometry["detector_pixels_h"],
+                detector_pixels_w=geometry["detector_pixels_w"],
+            ).with_reconstruction_volume(
+                recon_size=geometry["recon_size"],
+                recon_origin=geometry["recon_origin"],
+                recon_spacing=geometry["recon_spacing"],
+            )
 
         if geometry_xml is not None:
             system_config = system_config.with_geometry(geometry_xml_path=str(Path(geometry_xml)))
 
-        return system_config
-
-    def _apply_contrast_media_correction(
-        self,
-        ct_image: sitk.Image,
-        cm_mask_image: sitk.Image,
-    ) -> sitk.Image:
-        try:
-            import cupy as cp
-            from cupyx.scipy.ndimage import gaussian_filter as cp_gaussian_filter
-        except ImportError as exc:
-            raise RuntimeError("cupy is required for contrast-media correction.") from exc
-
-        if cm_mask_image.GetSize() != ct_image.GetSize():
-            cm_mask_image = sitk.Resample(
-                cm_mask_image, ct_image, sitk.Transform(), sitk.sitkNearestNeighbor, 0, cm_mask_image.GetPixelID()
-            )
-        ct_gpu = cp.asarray(sitk.GetArrayFromImage(ct_image).astype(np.float32))
-        mask_gpu = cp.asarray(sitk.GetArrayFromImage(cm_mask_image).astype(np.uint8))
-        cm = mask_gpu.astype(bool) & (ct_gpu > 50)
-        blurred = cp_gaussian_filter(cm.astype(cp.float32), (0.0, 1.0, 1.0), mode="constant", cval=0)
-        noise = cp.random.normal(loc=1.0, scale=0.02, size=cm.shape)
-        corrected = sitk.GetImageFromArray(cp.asnumpy(ct_gpu - blurred * ct_gpu * noise * 0.92))
-        corrected.CopyInformation(ct_image)
-        return corrected
+        return CBCTSystemConfig.model_validate(system_config.model_dump())
 
     def _save_motion_config(self, output_dir: Path, motion_config: MotionConfig) -> None:
         data = {
@@ -249,7 +186,8 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
                 from simcbctgenerator.organ_mask_generator import OrganMaskGenerator
                 gen = OrganMaskGenerator(fast_mode=True, device="gpu")
                 cm_mask_image = gen.generate_multi_organ_masks(patient.ct_image, ["bowel"])["bowel"]
-            patient.ct_image = self._apply_contrast_media_correction(patient.ct_image, cm_mask_image)
+            from ..preprocessing.contrast import correct_contrast
+            patient.ct_image = correct_contrast(patient.ct_image, cm_mask_image)
             patient.ct_array = sitk.GetArrayFromImage(patient.ct_image).astype(np.float32)
 
         active_motion_config = motion_config

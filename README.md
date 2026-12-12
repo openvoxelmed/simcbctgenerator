@@ -22,26 +22,48 @@ Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default re
 
 ### Select and fine-tune a protocol
 
-Use a packaged system preset or the path to a custom INI. Inspect the resolved settings before acquisition with `config`.
+List scanner protocols, inspect settings without loading the projector, then reuse the exported YAML.
 
 ```bash
-uv run simcbct config --protocol segmentation-xvi-thorax --mas 0.8 --detector-offset -90
-uv run simcbct acquire ct.nii.gz scan.npz --protocol segmentation-xvi-thorax --mas 0.8 --detector-offset -90
+uv run simcbct protocols
+uv run simcbct config --scanner elekta_xvi --protocol pelvis --mas 0.8 --yaml > my_scan.yaml
+uv run simcbct acquire ct.nii.gz scan.npz --protocol my_scan.yaml --detector-offset -90
 ```
 
 ```python
 from simcbctgenerator import Simulator
 import SimpleITK as sitk
 
-sim = Simulator(protocol="segmentation-xvi-thorax", mas=0.8, detector_offset=-90)
-ct = sitk.ReadImage("ct.nii.gz")
-cbct = sim.run(ct, seed=7)
+sim = Simulator(scanner="elekta_xvi", protocol="pelvis", mas=0.8, detector_offset=-90)
+cbct = sim.run(sitk.ReadImage("ct.nii.gz"), seed=7)
 ```
 
-- A protocol supplies the physics, geometry and reconstruction volume. The existing presets include `segmentation-synthrad-HN`, `segmentation-xvi-abdomen`, `segmentation-varian` and `reconstruction-synthrad`. The patient and motion sections of these INIs are separate from scanner settings. Pass motion explicitly.
-- The protocol determines the scanner vendor. A conflicting `--scanner` is rejected. Without a protocol, select the scanner directly. An explicit quality selects simulation settings. Otherwise missing simulation options use balanced defaults.
-- `--mas` is mAs per view. `--detector-offset` is signed lateral offset in mm for fixed geometry. `--kv` changes the tube potential and requests a new fluence calculation when kV changes. These overrides apply before acquisition. For finer control, pass `Simulator(config=sim.config.with_geometry(angle_increments=0.5).with_physics(mAs=1.2))`.
-- Saved scans include the protocol stem and resolved settings. Changing geometry, exposure or tube potential requires a new acquisition. Reconstruction flags can be changed on replay.
+To design a protocol from scanner defaults, create a YAML file with only the settings you want to change. To start from an existing protocol, export it with the command above.
+
+```yaml
+schema_version: 2
+scanner: elekta_xvi
+name: example
+quality: balanced
+physics:
+  kv: 120
+  mas: 0.8
+  scatter_correction: true
+  water_correction: true
+geometry:
+  detector_offset: -90
+  angle_increments: 0.5
+reconstruction:
+  recon_size: [410, 66, 410]
+  recon_origin: [-204.5, -130, -204.5]
+  recon_spacing: [1, 4, 1]
+```
+
+- Scanner settings come from [scanners](src/simcbctgenerator/configs/scanners). [Protocols](src/simcbctgenerator/configs/protocols) set exposure, geometry and reconstruction, and [quality presets](src/simcbctgenerator/configs/simulation) control sampling. The Elekta abdomen and thorax protocols share the same scanner settings. Motion is supplied separately.
+- Explicit protocol fields override implicit quality defaults. An explicit CLI or API quality overrides the corresponding simulation settings. Direct exposure and offset overrides apply last. A conflicting scanner is rejected.
+- Use lowercase keys, numeric values without quotes, and `true` or `false`. Unknown and duplicate keys, anchors, unsupported schema versions and invalid dimensions fail before acquisition. Distances are in mm, angles in degrees and `mas` is mAs per view. Changing kV with `--kv` clears the previous calibrated photon flux.
+- Every CLI output and Python `scan.save(path)` gets a reusable `<output>.simulation.yaml` file with the resolved system settings. In memory, use `sim.config.to_yaml()` or `CBCTSystemConfig.from_yaml(path)`. Keep the NPZ for identical noisy frames, seeds and motion metadata. An exported protocol alone does not capture those frames or motion.
+- The V2 simulator accepts old system INIs and legacy preset names. Existing patient loading, phantom and registration workflows retain their application INIs. Patient-specific metadata YAML remains a separate input.
 
 ### Compare corrections on identical frames
 
@@ -80,7 +102,7 @@ replayed = Acquisition.load("scan.npz").reconstruct()
 - `SegmentationPipeline`: generate a simulated CBCT together with organ labels for segmentation training.
 - `RegressionPipeline`: generate or use a CBCT and align CT/CBCT pairs for regression training.
 
-The package is organized into:
+The application pipelines use the following modules.
 
 - `simcbctgenerator.api` for direct Python use
 - `simcbctgenerator.cli` for terminal workflows
@@ -96,12 +118,6 @@ SimCBCTGenerator requires:
 
 In practice, a high-end graphics card is required for the projection and reconstruction workloads in this package.
 
-### Windows Notes
-
-On Windows, CuPy CUDA compilation requires the Microsoft C/C++ compiler toolchain (`cl.exe`) from Visual Studio 2019 / MSVC 2019 to work reliably with the CUDA 12 setup used by this project.
-
-If you see an error like `cupy.cuda.compiler.CompileException` with `nvcc` returning a non-zero exit status and an `unsupported Microsoft Visual Studio version` message from `host_config.h`, check that your active `cl.exe` is the Visual Studio 2019 version.
-
 ## Installation
 
 The editable dependency requires a sibling checkout at `../momo-torch`. From the project root, run
@@ -110,7 +126,9 @@ The editable dependency requires a sibling checkout at `../momo-torch`. From the
 uv sync
 ```
 
-If you want automatic organ segmentation support:
+PyTorch and momo-torch are included. Contrast suppression runs in PyTorch. For native Elekta XVI file import use `uv sync --extra xvi`. Simulating the Elekta scanner from a CT does not require that extra.
+
+For automatic organ segmentation, run
 
 ```bash
 uv sync --extra segmentation

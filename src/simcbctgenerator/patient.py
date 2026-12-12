@@ -18,8 +18,6 @@
 
 """Image-centric patient model for CBCT generation pipelines."""
 
-import cupy as cp
-from cupyx.scipy.ndimage import gaussian_filter
 from DicomRTTool.ReaderWriter import DicomReaderWriter
 from simcbctgenerator.utils.config import ImageCenter, PatientConfig
 from pathlib import Path
@@ -169,26 +167,12 @@ class Patient:
         if self.config is None or self.config.cm_mask is None:
             logger.error("config or config.cm_mask is not defined.")
             return
-        ct = cp.asarray(self.ct_array)
+        from .preprocessing.contrast import correct_contrast
         index = self.contour_names.index(self.config.cm_mask) + 1
-        mask = cp.asarray(self.mask_array[..., index])
-
-        cm = mask.astype(bool) & (ct > 50)
-
-        blurred = gaussian_filter(cm.astype(cp.float32), (0.0, 1.0, 1.0), mode='constant', cval=0)
-
-        noise = cp.random.normal(loc=1.0, scale=0.02, size=cm.shape)
-
-        overhead = blurred*ct*noise
-
-        cm_free_ct = cp.asnumpy(ct-overhead*0.92)
-
-        cm_free_ct = sitk.GetImageFromArray(cm_free_ct)
-        spacing = self.ct_image.GetSpacing()
-        cm_free_ct.SetSpacing(spacing)
-        cm_free_ct.SetOrigin(self.ct_image.GetOrigin())
-        self.ct_image = cm_free_ct
-        self.ct_array = sitk.GetArrayFromImage(cm_free_ct).astype(np.float32)
+        mask = sitk.GetImageFromArray(self.mask_array[..., index].astype(np.uint8))
+        mask.CopyInformation(self.ct_image)
+        self.ct_image = correct_contrast(self.ct_image, mask)
+        self.ct_array = sitk.GetArrayFromImage(self.ct_image)
 
     def shift_origin_to_iso_center(self, structure_name:str):
         if not self._valid:

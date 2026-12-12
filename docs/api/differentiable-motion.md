@@ -6,14 +6,14 @@ The differentiable motion API separates patient-specific preprocessing from
 continuous optimization. Compute morphology, connected components, signed
 distance maps, and propagated anatomical direction fields once. Store them in
 `FixedMotionGeometry`, then optimize only `DifferentiableThoraxAbdomenMotion`.
-Install the PyTorch dependency with `pip install 'simcbctgenerator[motion]'`.
+The base package includes PyTorch and momo-torch.
 The tensor API imports independently of the legacy CUDA simulation modules and
 works on CPU or CUDA. SimpleITK is loaded only when preprocessing image masks.
 
 For a runnable real-data example, use:
 
 ```bash
-uv run --extra motion python examples/api_differentiable_motion_example.py
+uv run python examples/api_differentiable_motion_example.py
 ```
 
 It uses `test/test_data/thorax/ct.mha` and `mask.mha`, prepares direction bases

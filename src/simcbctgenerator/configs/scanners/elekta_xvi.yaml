@@ -1,0 +1,45 @@
+schema_version: 2
+scanner: elekta_xvi
+time_per_projection: 0.18
+physics:
+  photon_flux: null
+  spr: 1.6
+  mas: 1.6
+  kv: 120.0
+  saturation_factor: 2.0
+  bp_amplitude: 1.07
+  bp_std: 522.0
+  bp_floor: 0.0
+  bp_ds_edge1: 0.0
+  bp_ds_slope1: 0.0
+  bp_ds_afloor: 0.0
+  bp_ds_edge2: 0.0
+  bp_ds_slope2: 0.0
+  inherent_filtration_al_mm: 0.0
+  filtration_material: Al
+  filtration_mm: 13.5
+  photon_gain: 0.851
+geometry:
+  source_origin_distance: 1000.0
+  source_detector_distance: 1536.0
+  detector_offset: -115.0
+  detector_size_h: 410.0
+  detector_size_w: 410.0
+  detector_pixels_h: 1024
+  detector_pixels_w: 1024
+  start_angle: 0.0
+  end_angle: 360.0
+  angle_increments: 1.0
+reconstruction:
+  recon_size:
+  - 512
+  - 512
+  - 512
+  recon_origin:
+  - -255.0
+  - -255.0
+  - -255.0
+  recon_spacing:
+  - 1.0
+  - 1.0
+  - 1.0

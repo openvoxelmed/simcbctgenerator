@@ -3,21 +3,20 @@
 import argparse
 from pathlib import Path
 
-import SimpleITK as sitk
-
-from ..simulator import Acquisition, QUALITY, SCANNERS, Simulator
+from ..utils.protocols import QUALITY, SCANNERS, list_protocols, resolve_config
 from ..utils.config import MotionConfig
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="simcbct", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("protocols", help="List protocols grouped by scanner")
     setup = argparse.ArgumentParser(add_help=False)
     setup.add_argument(
         "--scanner", choices=SCANNERS, help="Defaults to protocol vendor or elekta_xvi"
     )
     setup.add_argument(
-        "--protocol", help="System INI path or preset such as segmentation-xvi-thorax"
+        "--protocol", help="Scanner protocol name, YAML path or legacy system INI"
     )
     setup.add_argument(
         "--quality", choices=QUALITY, help="Override the protocol simulation settings"
@@ -27,8 +26,11 @@ def main(argv=None):
     setup.add_argument(
         "--detector-offset", type=float, help="Signed horizontal detector offset in mm"
     )
-    commands.add_parser(
-        "config", parents=[setup], help="Print the resolved system settings as JSON"
+    inspect = commands.add_parser(
+        "config", parents=[setup], help="Print resolved system settings"
+    )
+    inspect.add_argument(
+        "--yaml", action="store_true", help="Print reusable YAML instead of JSON"
     )
     for command, help_text in [
         ("run", "Simulate CT to CBCT"),
@@ -65,9 +67,13 @@ def main(argv=None):
                     help="Override the saved correction setting",
                 )
     args = parser.parse_args(argv)
+    if args.command == "protocols":
+        for scanner in SCANNERS:
+            print(scanner, *list_protocols(scanner), sep="  ")
+        return
     if args.command != "reconstruct":
         try:
-            sim = Simulator(
+            config = resolve_config(
                 args.scanner,
                 args.quality,
                 protocol=args.protocol,
@@ -78,13 +84,24 @@ def main(argv=None):
         except (ValueError, FileNotFoundError) as exc:
             parser.error(str(exc))
         if args.command == "config":
-            print(sim.config.model_dump_json(indent=2))
+            print(config.to_yaml() if args.yaml else config.model_dump_json(indent=2))
             return
-    if args.input.resolve() == args.output.resolve():
+    import SimpleITK as sitk
+    from ..simulator import Acquisition, Simulator
+
+    settings = Path(str(args.output) + ".simulation.yaml")
+    if (
+        args.command != "reconstruct"
+        and args.protocol
+        and Path(args.protocol).resolve() in (settings.resolve(), args.output.resolve())
+    ):
+        parser.error("Choose a different output path to preserve the protocol")
+    if args.input.resolve() in (settings.resolve(), args.output.resolve()):
         parser.error("Choose a different output path to preserve the input")
     if args.command == "reconstruct":
         scan = Acquisition.load(args.input)
     else:
+        sim = Simulator(config=config)
         if args.command == "run":
             scatter = (
                 args.scatter
@@ -120,6 +137,11 @@ def main(argv=None):
             beam_hardening_correction=args.beam_hardening_correction,
         )
         sitk.WriteImage(image, str(args.output))
+        scan.save_settings(
+            args.output,
+            scatter_correction=args.scatter_correction,
+            beam_hardening_correction=args.beam_hardening_correction,
+        )
 
 
 if __name__ == "__main__":

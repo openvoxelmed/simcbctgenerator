@@ -372,20 +372,6 @@ wheels = [
 ]
 
 [[package]]
-name = "cupy-cuda12x"
-version = "13.4.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "fastrlock" },
-    { name = "numpy" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/cd/59/c5200651fc3c0e1e92393d4e582e7812d5f76f26607c1fb310399c335b21/cupy_cuda12x-13.4.1-cp313-cp313-manylinux2014_aarch64.whl", hash = "sha256:43f97bedd6e2385f61b939ee37faadff0e1fa701d35f2a328cdc13d5b1b74b48", size = 117957759, upload-time = "2025-03-21T07:25:31.363Z" },
-    { url = "https://files.pythonhosted.org/packages/13/33/de71853fcd28aaf961092d895d126bfe5ebecc56d89865ea41ad8e48e559/cupy_cuda12x-13.4.1-cp313-cp313-manylinux2014_x86_64.whl", hash = "sha256:d0d153ac5b24ad183a7bcbe83693a6df06840355bf94b30c1606c519added468", size = 105047230, upload-time = "2025-03-21T07:25:38.084Z" },
-    { url = "https://files.pythonhosted.org/packages/08/f6/38f02f85d6062868425180d9b36097bac05a3d222973be5b90aa3a8fd580/cupy_cuda12x-13.4.1-cp313-cp313-win_amd64.whl", hash = "sha256:4ca400146ab1c5f65dad180bc2562b58b91e239b322d33689fafed7b6399e229", size = 82031139, upload-time = "2025-03-21T07:25:44.085Z" },
-]
-
-[[package]]
 name = "cycler"
 version = "0.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -492,20 +478,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d3/38/af70d7ab1ae9d4da450eeec1fa3918940a5fafb9055e934af8d6eb0c2313/et_xmlfile-2.0.0.tar.gz", hash = "sha256:dab3f4764309081ce75662649be815c4c9081e88f0837825f90fd28317d4da54", size = 17234, upload-time = "2024-10-25T17:25:40.039Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl", hash = "sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa", size = 18059, upload-time = "2024-10-25T17:25:39.051Z" },
-]
-
-[[package]]
-name = "fastrlock"
-version = "0.8.3"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/73/b1/1c3d635d955f2b4bf34d45abf8f35492e04dbd7804e94ce65d9f928ef3ec/fastrlock-0.8.3.tar.gz", hash = "sha256:4af6734d92eaa3ab4373e6c9a1dd0d5ad1304e172b1521733c6c3b3d73c8fa5d", size = 79327, upload-time = "2024-12-17T11:03:39.638Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/92/74/7b13d836c3f221cff69d6f418f46c2a30c4b1fe09a8ce7db02eecb593185/fastrlock-0.8.3-cp313-cp313-macosx_11_0_universal2.whl", hash = "sha256:5264088185ca8e6bc83181dff521eee94d078c269c7d557cc8d9ed5952b7be45", size = 54157, upload-time = "2024-12-17T11:02:29.196Z" },
-    { url = "https://files.pythonhosted.org/packages/06/77/f06a907f9a07d26d0cca24a4385944cfe70d549a2c9f1c3e3217332f4f12/fastrlock-0.8.3-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4a98ba46b3e14927550c4baa36b752d0d2f7387b8534864a8767f83cce75c160", size = 50954, upload-time = "2024-12-17T11:02:32.12Z" },
-    { url = "https://files.pythonhosted.org/packages/f9/4e/94480fb3fd93991dd6f4e658b77698edc343f57caa2870d77b38c89c2e3b/fastrlock-0.8.3-cp313-cp313-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:dbdea6deeccea1917c6017d353987231c4e46c93d5338ca3e66d6cd88fbce259", size = 52535, upload-time = "2024-12-17T11:02:33.402Z" },
-    { url = "https://files.pythonhosted.org/packages/7d/a7/ee82bb55b6c0ca30286dac1e19ee9417a17d2d1de3b13bb0f20cefb86086/fastrlock-0.8.3-cp313-cp313-musllinux_1_1_aarch64.whl", hash = "sha256:c6e5bfecbc0d72ff07e43fed81671747914d6794e0926700677ed26d894d4f4f", size = 50942, upload-time = "2024-12-17T11:02:34.688Z" },
-    { url = "https://files.pythonhosted.org/packages/63/1d/d4b7782ef59e57dd9dde69468cc245adafc3674281905e42fa98aac30a79/fastrlock-0.8.3-cp313-cp313-musllinux_1_1_x86_64.whl", hash = "sha256:2a83d558470c520ed21462d304e77a12639859b205759221c8144dd2896b958a", size = 52044, upload-time = "2024-12-17T11:02:36.613Z" },
-    { url = "https://files.pythonhosted.org/packages/28/a3/2ad0a0a69662fd4cf556ab8074f0de978ee9b56bff6ddb4e656df4aa9e8e/fastrlock-0.8.3-cp313-cp313-win_amd64.whl", hash = "sha256:8d1d6a28291b4ace2a66bd7b49a9ed9c762467617febdd9ab356b867ed901af8", size = 30472, upload-time = "2024-12-17T11:02:37.983Z" },
 ]
 
 [[package]]
@@ -2468,7 +2440,6 @@ name = "simcbctgenerator"
 version = "2.0.0a1"
 source = { editable = "." }
 dependencies = [
-    { name = "cupy-cuda12x" },
     { name = "dicomrttool" },
     { name = "itk-rtk-cuda124" },
     { name = "momo-torch" },
@@ -2481,7 +2452,6 @@ dependencies = [
     { name = "spekpy" },
     { name = "torch" },
     { name = "tqdm" },
-    { name = "xdrt" },
     { name = "xraydb" },
 ]
 
@@ -2489,6 +2459,7 @@ dependencies = [
 all = [
     { name = "alphashape" },
     { name = "totalsegmentator" },
+    { name = "xdrt" },
 ]
 deepinv = [
     { name = "deepinv" },
@@ -2498,15 +2469,14 @@ evaluation = [
     { name = "pandas" },
     { name = "scipy" },
     { name = "seaborn" },
-    { name = "torch" },
     { name = "torchvision" },
-]
-motion = [
-    { name = "torch" },
 ]
 segmentation = [
     { name = "alphashape" },
     { name = "totalsegmentator" },
+]
+xvi = [
+    { name = "xdrt" },
 ]
 
 [package.dev-dependencies]
@@ -2528,7 +2498,6 @@ docs = [
 requires-dist = [
     { name = "alphashape", marker = "extra == 'all'", specifier = ">=1.3.1" },
     { name = "alphashape", marker = "extra == 'segmentation'", specifier = ">=1.3.1" },
-    { name = "cupy-cuda12x", specifier = ">=13.4.1" },
     { name = "deepinv", marker = "extra == 'deepinv'", specifier = ">=0.4.2" },
     { name = "dicomrttool", specifier = ">=2.2.1" },
     { name = "itk-rtk-cuda124", specifier = ">=2.7.0.post1" },
@@ -2545,16 +2514,15 @@ requires-dist = [
     { name = "simpleitk-simpleelastix", specifier = ">=2.5.0.dev49" },
     { name = "spekpy", specifier = ">=2.5.3" },
     { name = "torch", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu128" },
-    { name = "torch", marker = "extra == 'evaluation'", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu128" },
-    { name = "torch", marker = "extra == 'motion'", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu128" },
     { name = "torchvision", marker = "extra == 'evaluation'", specifier = ">=0.15.0" },
     { name = "totalsegmentator", marker = "extra == 'all'", specifier = ">=2.0.0" },
     { name = "totalsegmentator", marker = "extra == 'segmentation'", specifier = ">=2.0.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
-    { name = "xdrt", git = "https://github.com/LFetty/xdrt.git" },
+    { name = "xdrt", marker = "extra == 'all'", git = "https://github.com/LFetty/xdrt.git" },
+    { name = "xdrt", marker = "extra == 'xvi'", git = "https://github.com/LFetty/xdrt.git" },
     { name = "xraydb", specifier = ">=4.5.0" },
 ]
-provides-extras = ["motion", "segmentation", "evaluation", "all", "deepinv"]
+provides-extras = ["xvi", "segmentation", "evaluation", "all", "deepinv"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -26,7 +26,8 @@ from importlib import import_module
 _EXPORT_MODULES = {
     "Simulator": ".simulator",
     "Acquisition": ".simulator",
-    "scanner_config": ".simulator",
+    "list_protocols": ".utils.protocols",
+    "scanner_config": ".utils.protocols",
     "Patient": ".patient",
     "FourDCTGenerator": ".generate_4d_ct",
     "DRRGenerator": ".generate_projections",
@@ -63,28 +64,4 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
-__all__ = [
-    "Simulator", "Acquisition", "scanner_config",
-    "__version__",
-    "Patient",
-    "PatientConfig",
-    "FourDCTGenerator",
-    "DRRGenerator",
-    "CBCTSystemConfig",
-    "PhysicsConfig",
-    "GeometryConfig",
-    "ReconstructionVolumeConfig",
-    "SyntheticCBCTReconstruction",
-    "PhantomGenerator",
-    "PhantomConfig",
-    "Vendor",
-    "BaseCBCTSimulator",
-    "SimulationResult",
-    "StandardCBCTSimulator",
-    "PhantomCBCTSimulator",
-    "MotionConfig",
-    "ProjectionPipeline",
-    "PhantomPipeline",
-    "SegmentationPipeline",
-    "RegressionPipeline",
-]
+__all__ = ["__version__", *_EXPORT_MODULES]

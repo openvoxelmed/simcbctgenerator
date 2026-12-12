@@ -21,7 +21,7 @@ from enum import Enum, auto
 from typing import Any, Literal, Tuple, List, Optional, Union
 
 import numpy as np
-from pydantic import BaseModel, PrivateAttr, field_validator
+from pydantic import BaseModel, PrivateAttr, field_validator, model_validator
 
 from pathlib import Path
 from simcbctgenerator.utils.rtk_geometry import RTKGeometryData, parse_rtk_geometry_xml, create_geometry_data
@@ -186,8 +186,24 @@ class PhysicsConfig(BaseModel):
     no_scatter: bool = False  # Disable scatter simulation (SPR set to 0)
     no_noise: bool = False    # Disable Poisson noise simulation
 
-    #f1: elekta  amplitude = 1.07, std=522
-    #varian: amplitude = 1.06, std=939
+    model_config = {"allow_inf_nan": False}
+
+    @model_validator(mode="after")
+    def check_physics(self):
+        for name in ("kv", "mAs", "photon_gain", "saturation_factor", "bp_std", "csi_mm",
+                     "scatter_view_step", "scatter_photons", "scatter_orders"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.photon_flux is not None and self.photon_flux <= 0:
+            raise ValueError("photon_flux must be positive")
+        if min(self.spr, self.filtration_mm, self.inherent_filtration_al_mm, self.scatter_correction_sigma_mm) < 0:
+            raise ValueError("Scatter and filtration values must be nonnegative")
+        if not (0 <= self.scatter_correction_floor <= 1 and 0 <= self.scatter_correction_fraction <= 1):
+            raise ValueError("Scatter correction fractions must lie in [0, 1]")
+        if self.polychromatic or (self.scatter_model == "qmc" and not self.no_scatter):
+            if self.T1 is None or self.T2 is None or self.T1 >= self.T2:
+                raise ValueError("Expected T1 < T2")
+        return self
 
 
 class GeometryConfig(BaseModel):
@@ -218,12 +234,23 @@ class GeometryConfig(BaseModel):
     # Optional RTK XML geometry file (overrides all geometry if provided)
     geometry_xml_path: Optional[str] = None
 
+    @model_validator(mode="after")
+    def check_geometry(self):
+        if not 0 < self.source_origin_distance < self.source_detector_distance:
+            raise ValueError("Expected 0 < source_origin_distance < source_detector_distance")
+        if min(self.detector_size_h, self.detector_size_w, self.detector_pixels_h, self.detector_pixels_w) <= 0:
+            raise ValueError("Detector dimensions must be positive")
+        if not self.geometry_xml_path and (self.end_angle - self.start_angle) * self.angle_increments <= 0:
+            raise ValueError("Angle increment must advance from start_angle to end_angle")
+        return self
+
     # Private cached properties
     _pixel_size: tuple[float, float] = PrivateAttr(default=None)
     _geometry_data: Optional[RTKGeometryData] = PrivateAttr(default=None)
 
     class Config:
         arbitrary_types_allowed = True
+        allow_inf_nan = False
 
     @property
     def pixel_size(self) -> tuple[float, float]:
@@ -314,6 +341,17 @@ class ReconstructionVolumeConfig(BaseModel):
     recon_spacing: List[float]  # Voxel spacing in mm [x, y, z]
 
 
+    model_config = {"allow_inf_nan": False}
+
+    @model_validator(mode="after")
+    def check_volume(self):
+        if any(len(v) != 3 for v in (self.recon_size, self.recon_spacing, self.recon_origin)):
+            raise ValueError("Reconstruction vectors require three components")
+        if min(*self.recon_size, *self.recon_spacing) <= 0:
+            raise ValueError("Reconstruction size and spacing must be positive")
+        return self
+
+
 class CBCTSystemConfig(BaseModel):
     """Complete CBCT system configuration.
 
@@ -338,61 +376,18 @@ class CBCTSystemConfig(BaseModel):
     @classmethod
     def for_vendor(cls, vendor: Vendor | str) -> "CBCTSystemConfig":
         """Create a default system configuration for a supported vendor."""
-        from simcbctgenerator.utils.physics_config import MANUFACTURER_DEFAULTS
+        from .protocols import vendor_config
+        return vendor_config(Vendor.from_value(vendor))
 
-        vendor = Vendor.from_value(vendor)
-        defaults = MANUFACTURER_DEFAULTS[vendor.value]
+    def to_yaml(self) -> str:
+        """Serialize a fully resolved, reusable V2 system protocol."""
+        from .protocols import dump_config
+        return dump_config(self)
 
-        if vendor is Vendor.ELEKTA:
-            detector_size_h = 410.0
-            detector_size_w = 410.0
-            detector_pixels_h = 1024
-            detector_pixels_w = 1024
-        else:
-            detector_size_h = 397.312
-            detector_size_w = 397.312
-            detector_pixels_h = 1024
-            detector_pixels_w = 1024
-
-        return cls(
-            vendor=vendor,
-            physics=PhysicsConfig(
-                photon_flux=None,
-                spr=defaults["spr"],
-                mAs=1.6,
-                kv=120.0,
-                saturation_factor=defaults["saturation_factor"],
-                bp_amplitude=defaults["bp_amplitude"],
-                bp_std=defaults["bp_std"],
-                bp_floor=defaults["bp_floor"],
-                bp_ds_edge1=defaults.get("bp_ds_edge1", 0.0),
-                bp_ds_slope1=defaults.get("bp_ds_slope1", 0.0),
-                bp_ds_Afloor=defaults.get("bp_ds_Afloor", 0.0),
-                bp_ds_edge2=defaults.get("bp_ds_edge2", 0.0),
-                bp_ds_slope2=defaults.get("bp_ds_slope2", 0.0),
-                photon_gain=defaults["photon_gain"],
-                inherent_filtration_al_mm=defaults.get("inherent_filtration_al_mm", 0.0),
-                filtration_material=defaults["filtration_material"],
-                filtration_mm=defaults["filtration_mm"],
-            ),
-            geometry=GeometryConfig(
-                source_origin_distance=defaults["source_origin_distance"],
-                source_detector_distance=defaults["source_detector_distance"],
-                detector_offset=defaults["detector_offset"],
-                detector_size_h=detector_size_h,
-                detector_size_w=detector_size_w,
-                detector_pixels_h=detector_pixels_h,
-                detector_pixels_w=detector_pixels_w,
-                start_angle=0.0,
-                end_angle=360.0,
-                angle_increments=1.0,
-            ),
-            reconstruction_volume=ReconstructionVolumeConfig(
-                recon_size=[512, 512, 512],
-                recon_origin=[-255.0, -255.0, -255.0],
-                recon_spacing=[1.0, 1.0, 1.0],
-            ),
-        )
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "CBCTSystemConfig":
+        from .protocols import resolve_config
+        return resolve_config(protocol=path)
 
     @classmethod
     def elekta_defaults(cls) -> "CBCTSystemConfig":
@@ -473,42 +468,31 @@ class CBCTSystemConfig(BaseModel):
 
         return resolve_config_path(preset_name)
 
-    # Configuration update methods
+    def _updated(self, section: str, updates: dict) -> "CBCTSystemConfig":
+        # Revalidation also clears derived geometry cached by the original instance.
+        model = getattr(self, section)
+        names = {key.lower(): key for key in type(model).model_fields}
+        data = self.model_dump()
+        seen = set()
+        for key, value in updates.items():
+            field = names.get(key.lower())
+            if field is None or field in seen:
+                raise ValueError(f"Unknown or duplicate {section} parameter {key!r}")
+            seen.add(field)
+            data[section][field] = value
+        return type(self).model_validate(data)
+
     def with_physics(self, **updates) -> "CBCTSystemConfig":
-        """Return a new config with updated physics parameters.
-
-        Args:
-            **updates: Physics parameters to update (photon_flux, spr, mAs, kv, etc.)
-
-        Example:
-            new_config = config.with_physics(mAs=50.0, kv=125.0)
-        """
-        updated_physics = self.physics.model_copy(update=updates)
-        return self.model_copy(update={'physics': updated_physics})
+        """Return validated settings with a new exposure, spectrum or correction."""
+        return self._updated("physics", updates)
 
     def with_geometry(self, **updates) -> "CBCTSystemConfig":
-        """Return a new config with updated geometry parameters.
-
-        Args:
-            **updates: Geometry parameters to update (source_origin_distance, detector_size_h, etc.)
-
-        Example:
-            new_config = config.with_geometry(start_angle=10.0, end_angle=370.0)
-        """
-        updated_geometry = self.geometry.model_copy(update=updates)
-        return self.model_copy(update={'geometry': updated_geometry})
+        """Return validated settings with new acquisition geometry."""
+        return self._updated("geometry", updates)
 
     def with_reconstruction_volume(self, **updates) -> "CBCTSystemConfig":
-        """Return a new config with updated reconstruction volume parameters.
-
-        Args:
-            **updates: Reconstruction volume parameters to update (recon_size, recon_origin, etc.)
-
-        Example:
-            new_config = config.with_reconstruction_volume(recon_size=[256, 256, 256])
-        """
-        updated_recon = self.reconstruction_volume.model_copy(update=updates)
-        return self.model_copy(update={'reconstruction_volume': updated_recon})
+        """Return validated settings with a new reconstruction grid."""
+        return self._updated("reconstruction_volume", updates)
 
     # Backward compatibility properties - delegate to sub-configs
     @property

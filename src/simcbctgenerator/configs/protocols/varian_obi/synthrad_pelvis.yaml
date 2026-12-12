@@ -1,0 +1,35 @@
+schema_version: 2
+scanner: varian_obi
+name: synthrad_pelvis
+physics:
+  photon_flux: 4160000.0
+  mas: 1.3
+  kv: 120.0
+  saturation_factor: 1.2
+  bp_amplitude: 1.06
+  bp_std: 939.0
+  bp_floor: 0.0
+  bp_ds_edge1: 0.0
+  bp_ds_slope1: 0.0
+  bp_ds_afloor: 0.0
+  bp_ds_edge2: 0.0
+  bp_ds_slope2: 0.0
+  photon_gain: 1.0
+geometry:
+  detector_offset: -160.0
+  detector_size_h: 297.984
+  detector_pixels_h: 768
+  angle_increments: 0.4
+reconstruction:
+  recon_size:
+  - 512
+  - 88
+  - 512
+  recon_origin:
+  - -231.999
+  - -86.499
+  - -231.999
+  recon_spacing:
+  - 0.908
+  - 1.988
+  - 0.908

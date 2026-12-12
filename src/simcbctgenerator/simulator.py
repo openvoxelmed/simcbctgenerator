@@ -1,7 +1,6 @@
 """Scanner presets and repeatable projection-domain CBCT experiments."""
 
 from dataclasses import dataclass
-from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,84 +9,8 @@ import SimpleITK as sitk
 import torch
 
 from .correction import correct_water, scatter_estimate, subtract_scatter
-from .utils.config import CBCTSystemConfig, MotionConfig, Vendor
-
-
-SCANNERS = {"elekta_xvi": Vendor.ELEKTA, "varian_obi": Vendor.VARIAN}
-QUALITY = {
-    "fast": dict(polychromatic=False, scatter_model="flat"),
-    "balanced": dict(polychromatic=True, scatter_model="qmc"),
-    "reference": dict(
-        polychromatic=True,
-        scatter_model="qmc",
-        scatter_view_step=1,
-        scatter_photons=16384,
-    ),
-}
-
-
-def scanner_config(scanner: str, quality: str = "balanced") -> CBCTSystemConfig:
-    """Resolve a fixed scanner setup. Quality controls sampling, not scanner identity."""
-    if scanner not in SCANNERS or quality not in QUALITY:
-        raise ValueError(
-            f"Choose scanner from {tuple(SCANNERS)} and quality from {tuple(QUALITY)}"
-        )
-    return CBCTSystemConfig.for_vendor(SCANNERS[scanner]).with_physics(
-        **QUALITY[quality],
-        scatter_correction=True,
-        water_correction=QUALITY[quality]["polychromatic"],
-    )
-
-
-def _resolve_config(scanner, quality, protocol, config, mas, kv, detector_offset):
-    if config is not None and protocol is not None:
-        raise ValueError("Choose either config or protocol")
-    if quality is not None and quality not in QUALITY:
-        raise ValueError(f"Unknown quality {quality!r}")
-    if protocol is not None:
-        config = CBCTSystemConfig.from_preset(str(protocol))
-        # INI fields take precedence over implicit simulation defaults.
-        explicit = config.physics.model_fields_set
-        defaults = {k: v for k, v in QUALITY["balanced"].items() if k not in explicit}
-        config = config.with_physics(**defaults)
-        config = config.with_physics(
-            scatter_correction=config.physics.scatter_correction
-            if "scatter_correction" in explicit
-            else True,
-            water_correction=config.physics.water_correction
-            if "water_correction" in explicit
-            else config.physics.polychromatic,
-        )
-    if config is None:
-        config = scanner_config(scanner or "elekta_xvi", quality or "balanced")
-    else:
-        if scanner is not None and SCANNERS.get(scanner) != config.vendor:
-            raise ValueError(
-                f"Scanner {scanner!r} conflicts with {config.vendor.value} configuration"
-            )
-        if quality is not None:
-            config = config.with_physics(
-                **QUALITY[quality], water_correction=QUALITY[quality]["polychromatic"]
-            )
-    if detector_offset is not None:
-        if config.has_xml_geometry:
-            raise ValueError("XML geometry supplies detector offsets")
-        if not isfinite(detector_offset):
-            raise ValueError("detector_offset must be finite")
-        config = config.with_geometry(detector_offset=detector_offset)
-    if mas is not None:
-        config = config.with_physics(mAs=mas)
-    if kv is not None:
-        # A fixed fluence calibrated at the old tube potential no longer applies.
-        if kv != config.physics.kv:
-            config = config.with_physics(photon_flux=None)
-        config = config.with_physics(kv=kv)
-    resolved = CBCTSystemConfig.model_validate(config.model_dump())
-    for name in ("mAs", "kv"):
-        value = getattr(resolved.physics, name)
-        if not isfinite(value) or value <= 0:
-            raise ValueError(f"{name} must be finite and positive")
-    return resolved
+from .utils.config import CBCTSystemConfig, MotionConfig
+from .utils.protocols import resolve_config
 
 
 @dataclass
@@ -120,6 +43,25 @@ class Acquisition:
                 seed=str(self.seed) if self.seed is not None else "",
                 motion=self.motion.model_dump_json() if self.motion else "",
             )
+
+        self.save_settings(path)
+
+    def save_settings(
+        self, output, *, scatter_correction=None, beam_hardening_correction=None
+    ):
+        """Write a reusable system protocol next to a saved acquisition or reconstruction."""
+        p = self.config.physics
+        resolved = self.config.with_physics(
+            scatter_correction=p.scatter_correction and not p.no_scatter
+            if scatter_correction is None
+            else scatter_correction,
+            water_correction=p.water_correction and p.polychromatic
+            if beam_hardening_correction is None
+            else beam_hardening_correction,
+        )
+        Path(str(output) + ".simulation.yaml").write_text(
+            resolved.to_yaml(), encoding="utf-8"
+        )
 
     @classmethod
     def load(cls, path: str | Path):
@@ -222,8 +164,8 @@ class Simulator:
         kv: float | None = None,
         detector_offset: float | None = None,
     ):
-        """Select a scanner or INI protocol and optionally override mAs per view, kV and offset in mm."""
-        self.config = _resolve_config(
+        """Select a scanner or protocol and optionally override mAs per view, kV and offset in mm."""
+        self.config = resolve_config(
             scanner, quality, protocol, config, mas, kv, detector_offset
         )
 
@@ -290,11 +232,6 @@ class Simulator:
         if noise is None:
             noise = not p.no_noise
         p.no_noise, p.no_scatter = not noise, not scatter
-        if min(p.scatter_view_step, p.scatter_orders, p.scatter_photons) < 1:
-            raise ValueError("Scatter sampling parameters must be positive")
-        if p.polychromatic or (scatter and p.scatter_model == "qmc"):
-            if p.T1 is None or p.T2 is None or p.T1 >= p.T2:
-                raise ValueError("Expected T1 < T2")
         dynamic = None
         if motion is not None:
             dynamic = FourDCTGenerator(motion)

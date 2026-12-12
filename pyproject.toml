@@ -36,7 +36,6 @@ classifiers = [
 dependencies = [
     "torch>=2.9",
     "momo-torch",
-    "cupy-cuda12x>=13.4.1",
     "dicomrttool>=2.2.1",
     "itk-rtk-cuda124>=2.7.0.post1",
     "pydantic>=2.10.6",
@@ -47,20 +46,18 @@ dependencies = [
     "spekpy>=2.5.3",
     "tqdm>=4.67.1",
     "xraydb>=4.5.0",
-    "xdrt @ git+https://github.com/LFetty/xdrt.git",
     "nanodrr>=0.1.7,<0.2 ; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]
-motion = [
-    "torch>=2.9",
+xvi = [
+    "xdrt @ git+https://github.com/LFetty/xdrt.git",
 ]
 segmentation = [
     "totalsegmentator>=2.0.0",
     "alphashape>=1.3.1",
 ]
 evaluation = [
-    "torch>=2.9",
     "torchvision>=0.15.0",
     "scipy>=1.10.0",
     "matplotlib>=3.7.0",
@@ -68,6 +65,7 @@ evaluation = [
     "pandas>=2.0.0",
 ]
 all = [
+    "xdrt @ git+https://github.com/LFetty/xdrt.git",
     "totalsegmentator>=2.0.0",
     "alphashape>=1.3.1",
 ]

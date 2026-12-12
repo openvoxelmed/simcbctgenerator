@@ -1,0 +1,4 @@
+schema_version: 2
+physics:
+  polychromatic: true
+  scatter_model: qmc

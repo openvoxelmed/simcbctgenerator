@@ -18,9 +18,6 @@
 
 import sys
 from pathlib import Path
-from xdrt import xdr_reader, read_as_simpleitk
-from xdrt.cli.utils import write_dicom_image
-from xdrt.xvi_reader import XVIReconstruction
 import SimpleITK as sitk
 import pydicom
 from argparse import ArgumentParser
@@ -109,7 +106,12 @@ def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_trans
             return None, None, None
         return None, None
     try:
-        xvi_reconstruction = XVIReconstruction(path)#xdrt.read(str(scanFiles[0]))
+        from xdrt import xdr_reader, read_as_simpleitk
+        from xdrt.xvi_reader import XVIReconstruction
+    except ImportError as exc:
+        raise ImportError("Reading native XVI files requires the xvi extra (uv sync --extra xvi)") from exc
+    try:
+        xvi_reconstruction = XVIReconstruction(path)
     except RuntimeError as e:
         if hasattr(e, 'message'):
             logger.error(f"Runtime error: {e.message}")
@@ -203,6 +205,7 @@ def storeXDRasDICOM(path: Path, outputdir:Path, apply_correction=False)->sitk.Im
         return
 
     outputdir.mkdir(parents=True, exist_ok=True)
+    from xdrt.cli.utils import write_dicom_image
     write_dicom_image(sitk_image, outputdir, no_compression=True, metadata=dicom_dict)
 
 
