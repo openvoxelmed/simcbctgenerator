@@ -20,6 +20,29 @@ Choose `elekta_xvi` (default) or `varian_obi`. Both use the existing vendor geom
 
 Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default reconstruction applies scatter subtraction when scatter was simulated and water beam-hardening correction for polychromatic projections. Scatter subtraction uses a blurred, scaled version of the simulated scatter. It does not estimate scatter independently from measured data.
 
+### Select and fine-tune a protocol
+
+Use a packaged system preset or the path to a custom INI. Inspect the resolved settings before acquisition with `config`.
+
+```bash
+uv run simcbct config --protocol segmentation-xvi-thorax --mas 0.8 --detector-offset -90
+uv run simcbct acquire ct.nii.gz scan.npz --protocol segmentation-xvi-thorax --mas 0.8 --detector-offset -90
+```
+
+```python
+from simcbctgenerator import Simulator
+import SimpleITK as sitk
+
+sim = Simulator(protocol="segmentation-xvi-thorax", mas=0.8, detector_offset=-90)
+ct = sitk.ReadImage("ct.nii.gz")
+cbct = sim.run(ct, seed=7)
+```
+
+- A protocol supplies the physics, geometry and reconstruction volume. The existing presets include `segmentation-synthrad-HN`, `segmentation-xvi-abdomen`, `segmentation-varian` and `reconstruction-synthrad`. The patient and motion sections of these INIs are separate from scanner settings. Pass motion explicitly.
+- The protocol determines the scanner vendor. A conflicting `--scanner` is rejected. Without a protocol, select the scanner directly. An explicit quality selects simulation settings. Otherwise missing simulation options use balanced defaults.
+- `--mas` is mAs per view. `--detector-offset` is signed lateral offset in mm for fixed geometry. `--kv` changes the tube potential and requests a new fluence calculation when kV changes. These overrides apply before acquisition. For finer control, pass `Simulator(config=sim.config.with_geometry(angle_increments=0.5).with_physics(mAs=1.2))`.
+- Saved scans include the protocol stem and resolved settings. Changing geometry, exposure or tube potential requires a new acquisition. Reconstruction flags can be changed on replay.
+
 ### Compare corrections on identical frames
 
 ```bash

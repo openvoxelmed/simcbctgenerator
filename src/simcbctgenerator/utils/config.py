@@ -321,6 +321,7 @@ class CBCTSystemConfig(BaseModel):
     into a single system configuration.
     """
     vendor: Vendor = Vendor.ELEKTA
+    protocol: str | None = None
     physics: PhysicsConfig
     geometry: GeometryConfig
     reconstruction_volume: ReconstructionVolumeConfig
@@ -445,6 +446,7 @@ class CBCTSystemConfig(BaseModel):
         reconstruction_volume = ReconstructionVolumeConfig(**section_dict("ReconstructionVolumeConfig"))
         return cls(
             vendor=vendor,
+            protocol=ini_path.stem,
             physics=physics,
             geometry=geometry,
             reconstruction_volume=reconstruction_volume,

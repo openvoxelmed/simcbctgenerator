@@ -1,6 +1,7 @@
 """Scanner presets and repeatable projection-domain CBCT experiments."""
 
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,57 @@ def scanner_config(scanner: str, quality: str = "balanced") -> CBCTSystemConfig:
     )
 
 
+def _resolve_config(scanner, quality, protocol, config, mas, kv, detector_offset):
+    if config is not None and protocol is not None:
+        raise ValueError("Choose either config or protocol")
+    if quality is not None and quality not in QUALITY:
+        raise ValueError(f"Unknown quality {quality!r}")
+    if protocol is not None:
+        config = CBCTSystemConfig.from_preset(str(protocol))
+        # INI fields take precedence over implicit simulation defaults.
+        explicit = config.physics.model_fields_set
+        defaults = {k: v for k, v in QUALITY["balanced"].items() if k not in explicit}
+        config = config.with_physics(**defaults)
+        config = config.with_physics(
+            scatter_correction=config.physics.scatter_correction
+            if "scatter_correction" in explicit
+            else True,
+            water_correction=config.physics.water_correction
+            if "water_correction" in explicit
+            else config.physics.polychromatic,
+        )
+    if config is None:
+        config = scanner_config(scanner or "elekta_xvi", quality or "balanced")
+    else:
+        if scanner is not None and SCANNERS.get(scanner) != config.vendor:
+            raise ValueError(
+                f"Scanner {scanner!r} conflicts with {config.vendor.value} configuration"
+            )
+        if quality is not None:
+            config = config.with_physics(
+                **QUALITY[quality], water_correction=QUALITY[quality]["polychromatic"]
+            )
+    if detector_offset is not None:
+        if config.has_xml_geometry:
+            raise ValueError("XML geometry supplies detector offsets")
+        if not isfinite(detector_offset):
+            raise ValueError("detector_offset must be finite")
+        config = config.with_geometry(detector_offset=detector_offset)
+    if mas is not None:
+        config = config.with_physics(mAs=mas)
+    if kv is not None:
+        # A fixed fluence calibrated at the old tube potential no longer applies.
+        if kv != config.physics.kv:
+            config = config.with_physics(photon_flux=None)
+        config = config.with_physics(kv=kv)
+    resolved = CBCTSystemConfig.model_validate(config.model_dump())
+    for name in ("mAs", "kv"):
+        value = getattr(resolved.physics, name)
+        if not isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    return resolved
+
+
 @dataclass
 class Acquisition:
     """Uncorrected uint16 detector frames plus calibration and simulated scatter counts."""
@@ -58,7 +110,7 @@ class Acquisition:
         with Path(path).open("wb") as stream:
             np.savez(
                 stream,
-                version=1,
+                version=2,
                 config=self.config.model_dump_json(),
                 frames=self.frames,
                 incident=self.incident,
@@ -72,12 +124,18 @@ class Acquisition:
     @classmethod
     def load(cls, path: str | Path):
         with np.load(path, allow_pickle=False) as data:
-            if data["version"].item() != 1:
+            version = data["version"].item()
+            if version not in (1, 2):
                 raise ValueError("Unsupported acquisition format")
             motion = data["motion"].item()
             seed = data["seed"].item()
+            config = CBCTSystemConfig.model_validate_json(data["config"].item())
+            if version == 1:
+                # The first alpha always cleared both flags before saving.
+                config.physics.scatter_correction = not config.physics.no_scatter
+                config.physics.water_correction = config.physics.polychromatic
             return cls(
-                CBCTSystemConfig.model_validate_json(data["config"].item()),
+                config,
                 data["frames"],
                 data["incident"],
                 data["open_beam"].item(),
@@ -94,9 +152,9 @@ class Acquisition:
         """Apply corrections to a copy, then convert detector values to negative log transmission."""
         p = self.config.physics
         if scatter_correction is None:
-            scatter_correction = not p.no_scatter
+            scatter_correction = p.scatter_correction and not p.no_scatter
         if beam_hardening_correction is None:
-            beam_hardening_correction = p.polychromatic
+            beam_hardening_correction = p.water_correction and p.polychromatic
         if scatter_correction and p.no_scatter:
             raise ValueError("No scatter was simulated")
         if beam_hardening_correction and not p.polychromatic:
@@ -153,8 +211,35 @@ class Acquisition:
 class Simulator:
     """Acquire one detector stack and reconstruct it with independent corrections."""
 
-    def __init__(self, scanner="elekta_xvi", quality="balanced", *, config=None):
-        self.config = config if config is not None else scanner_config(scanner, quality)
+    def __init__(
+        self,
+        scanner: str | None = None,
+        quality: str | None = None,
+        *,
+        protocol: str | Path | None = None,
+        config: CBCTSystemConfig | None = None,
+        mas: float | None = None,
+        kv: float | None = None,
+        detector_offset: float | None = None,
+    ):
+        """Select a scanner or INI protocol and optionally override mAs per view, kV and offset in mm."""
+        self.config = _resolve_config(
+            scanner, quality, protocol, config, mas, kv, detector_offset
+        )
+
+    def run(
+        self,
+        ct: sitk.Image,
+        *,
+        scatter_correction=None,
+        beam_hardening_correction=None,
+        **acquire_options,
+    ) -> sitk.Image:
+        """Acquire and reconstruct a single CBCT without saving intermediate files."""
+        return self.acquire(ct, **acquire_options).reconstruct(
+            scatter_correction=scatter_correction,
+            beam_hardening_correction=beam_hardening_correction,
+        )
 
     @torch.no_grad()
     def acquire(
@@ -205,7 +290,6 @@ class Simulator:
         if noise is None:
             noise = not p.no_noise
         p.no_noise, p.no_scatter = not noise, not scatter
-        p.scatter_correction = p.water_correction = False
         if min(p.scatter_view_step, p.scatter_orders, p.scatter_photons) < 1:
             raise ValueError("Scatter sampling parameters must be positive")
         if p.polychromatic or (scatter and p.scatter_model == "qmc"):

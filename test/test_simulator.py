@@ -133,3 +133,66 @@ def test_cli_acquire(tmp_path, monkeypatch):
     assert scan.config.vendor == "varian" and scan.config.physics.no_noise
     assert scan.scatter.shape == (24,)
     assert np.isfinite(scan.line_integrals()).all()
+
+
+def test_protocol_selection_and_overrides(capsys):
+    import json
+
+    base = Simulator(protocol="segmentation-varian").config
+    assert base.vendor == "varian"
+    assert base.physics.mAs == 1.3 and base.geometry.detector_offset == -160
+    main(
+        [
+            "config",
+            "--protocol",
+            "segmentation-varian",
+            "--mas",
+            "0.8",
+            "--detector-offset",
+            "-90",
+            "--kv",
+            "110",
+        ]
+    )
+    cfg = json.loads(capsys.readouterr().out)
+    assert cfg["physics"]["mAs"] == 0.8 and cfg["physics"]["kv"] == 110
+    assert cfg["physics"]["photon_flux"] is None
+    assert cfg["geometry"]["detector_offset"] == -90
+    assert cfg["geometry"]["detector_pixels_h"] == 768
+    with pytest.raises(ValueError, match="conflicts"):
+        Simulator("elekta_xvi", protocol="segmentation-varian")
+    with pytest.raises(ValueError, match="positive"):
+        Simulator(mas=0)
+
+
+@cuda
+def test_custom_protocol_archive(tmp_path):
+    from simcbctgenerator import CBCTSystemConfig
+
+    path = tmp_path / "my_scan.ini"
+    path.write_text(
+        CBCTSystemConfig.preset_path("segmentation-xvi-thorax")
+        .read_text()
+        .replace(
+            "[PhysicsConfig]",
+            "[PhysicsConfig]\nscatter_correction=false\nwater_correction=false\nno_noise=true",
+        )
+        .replace("0.54545", "90.0")
+    )
+    sim = Simulator(protocol=path, mas=0.8, detector_offset=-95)
+    assert len(sim.config.effective_angles) == 4
+    scan = sim.acquire(water())
+    file = tmp_path / "scan.npz"
+    scan.save(file)
+    replay = Acquisition.load(file)
+    assert replay.config.protocol == "my_scan"
+    assert replay.config.physics.mAs == 0.8
+    assert replay.config.physics.no_noise
+    assert replay.config.geometry.detector_offset == -95
+    np.testing.assert_array_equal(
+        replay.line_integrals(),
+        scan.line_integrals(scatter_correction=False, beam_hardening_correction=False),
+    )
+    assert np.any(
+        replay.line_integrals(scatter_correction=True) != replay.line_integrals()
+    )
