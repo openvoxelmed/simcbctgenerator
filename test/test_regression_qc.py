@@ -221,6 +221,9 @@ def test_report_cli_runs_segmentation_and_exports_overlay(
     assert "seminal_vesicle" in capsys.readouterr().out
     html = (out / "report.html").read_text()
     assert "data:image/png;base64," in html and "N/A" in html
+    assert (
+        "Measured CBCT" in html and "Registered CT" in html and "Rigid CT" not in html
+    )
 
 
 def test_report_compares_rigid_before_deformation(tmp_path, monkeypatch):
@@ -241,4 +244,9 @@ def test_report_compares_rigid_before_deformation(tmp_path, monkeypatch):
     assert result["rigid_metrics"]["urinary_bladder"]["dice"] < 1
     assert result["organ_metrics"]["urinary_bladder"]["dice"] == 1
     assert (tmp_path / "rigid_metrics.json").exists()
-    assert "Rigid Dice" in result["report_path"].read_text()
+    html = result["report_path"].read_text()
+    assert "Rigid Dice" in html
+    assert (
+        html.index("Measured CBCT") < html.index("Rigid CT") < html.index("Deformed CT")
+    )
+    assert html.count("<div hidden>") == cbct.GetDepth() - 1

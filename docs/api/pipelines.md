@@ -152,7 +152,7 @@ uv run --extra pelvis simcbct register test/test_data/ct.nii.gz test/test_data/c
   --impact-spacing 2 --impact-regularization 5 --pelvis-sct --report
 ```
 
-Open `output/pelvic-review/report.html` locally. The self-contained file contains patient slices, so handle it like the source data. Cyan outlines the registered CT labels and orange outlines the CBCT labels. Each panel shows the axial slice with the largest combined label area. Dice is calculated over the full 3D FOV. The console prints the scores and the directory contains `organ_metrics.json` and, when available, `rigid_metrics.json`.
+Open `output/pelvic-review/report.html` locally. Use the slice slider to compare measured CBCT with registered CT and, for two-stage runs, the rigid CT. Click an organ overlay to jump to its slice. The self-contained file contains patient slices, so handle it like the source data. Cyan outlines the registered CT labels and orange outlines the CBCT labels. Each panel shows the axial slice with the largest combined label area. Dice is calculated over the full 3D FOV. The console prints the scores and the directory contains `organ_metrics.json` and, when available, `rigid_metrics.json`.
 
 Review the bladder, small intestine, colon, prostate and seminal vesicles separately from the hip bones, femurs and sacrum. IMPACT-Seg fine-3D has no separate rectum class. Colon overlap cannot establish rectal alignment. Missing labels are marked N/A. A score of zero means both labels were present with no overlap. The scores reflect model agreement and need visual review, especially for small or truncated organs.
 

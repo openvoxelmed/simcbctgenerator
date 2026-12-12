@@ -235,6 +235,7 @@ class RegressionPipeline:
             from ..registration.report import write_report
 
             baseline = None
+            rigid = None
             if self.use_rigid and self.use_deformable:
                 rigid = sitk.ReadImage(str(reg_output / "ct_rigid.mha"))
                 baseline = organ_agreement(
@@ -249,6 +250,7 @@ class RegressionPipeline:
                 images,
                 result["organ_metrics"],
                 baseline=baseline,
+                rigid_ct=rigid,
                 organs=organs,
             )
         if crop_to_fov:
