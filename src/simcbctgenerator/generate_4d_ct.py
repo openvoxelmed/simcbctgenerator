@@ -172,6 +172,10 @@ class FourDCTGenerator:
         self._spacing = torch.tensor(spacing, dtype=torch.float32, device=device)
         self._identity = torch.eye(3, device=device)  # fields are along the image axes
 
+    def dynamic_hu(self, i: int) -> torch.Tensor:
+        t = i * self.motion_config.time_per_projection + self.rng.normal(0, self.motion_config.uncertainty)
+        return self.warp_hu(t)
+
     def generate_dynamic_4d_CT(self, i: int) -> torch.Tensor:
         """Attenuation volume ``(D,H,W)`` at projection ``i``, with timing jitter."""
         t = i * self.motion_config.time_per_projection + self.rng.normal(0, self.motion_config.uncertainty)
@@ -180,10 +184,14 @@ class FourDCTGenerator:
     @torch.no_grad()
     def get_4d_CT(self, t: float) -> torch.Tensor:
         """Attenuation volume ``(D,H,W)`` of the CT deformed to time ``t`` in seconds."""
-        field = self.model(float(t))
-        hu = warp_volume(self._ct, field[None], self._spacing, self._identity)[0, 0]
+        hu = self.warp_hu(t)
         self.resampledVolumeGPU = (hu.clamp(-1000.0, 3071.0) + 1000.0) / 53220.0
         return self.resampledVolumeGPU
+
+    @torch.no_grad()
+    def warp_hu(self, t: float) -> torch.Tensor:
+        field = self.model(float(t))
+        return warp_volume(self._ct, field[None], self._spacing, self._identity)[0, 0]
 
     def reset(self):
         self.resampledVolumeGPU = None

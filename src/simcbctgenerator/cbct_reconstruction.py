@@ -97,8 +97,7 @@ class SyntheticCBCTReconstruction:
         Args:
             angles: Gantry angles in degrees (0-360 convention)
 
-        Note: A +180 offset is applied to match the DRR projector's coordinate
-        convention (see generate_projections.py create_projections method).
+        The scanner convention is shared with the DRR projector.
         """
         logger.info("construct geometry")
 
@@ -132,11 +131,7 @@ class SyntheticCBCTReconstruction:
                 proj_offset_x = float(-offset_x)
                 proj_offset_y = float(-offset_y)
 
-            # Apply vendor-specific angle offset to match _drr_alpha() in generate_projections.py.
-            # Elekta XVI angles need +180 to align with the DRR coordinate system;
-            # Varian OBI angles are already aligned (no offset).
-            is_elekta = self.system_config.physics.filtration_material.lower() == 'al'
-            physical_angle = (angle + 180) % 360 if is_elekta else float(angle + 90.0) % 360
+            physical_angle = self.system_config.gantry_angle(angle) % 360
 
             self.geometry.AddProjection(
                 float(self.system_config.effective_source_origin_distance),
@@ -261,7 +256,7 @@ class SyntheticCBCTReconstruction:
         # Vendor-specific ramp filter settings (matched to COBRA preprocessing):
         #   Varian OBI:  Hann 0.5 / 0.5  (aggressive smoothing, high noise raw data)
         #   Elekta XVI:  Hann 0.99 / 0.0 (near-Ram-Lak in x, no Y smoothing)
-        is_varian = self.system_config.physics.filtration_material.lower() == 'ti'
+        is_varian = self.system_config.vendor == "varian"
         if is_varian:
             self.feldkamp.GetRampFilter().SetTruncationCorrection(0.5)
             self.feldkamp.GetRampFilter().SetHannCutFrequency(0.5)
@@ -286,6 +281,26 @@ class SyntheticCBCTReconstruction:
             fdk.SetRequestedRegion(self.feldkamp.GetOutput().GetRequestedRegion())
             return fdk
         return self.feldkamp.GetOutput()
+
+    def reconstruct_array(self, line_integrals: np.ndarray) -> sitk.Image:
+        """Reconstruct negative log transmissions (views, rows, columns)."""
+        c = self.system_config
+        expected = (len(c.effective_angles), c.detector_pixels_h, c.detector_pixels_w)
+        if line_integrals.shape != expected:
+            raise ValueError(f"Expected {expected} line integrals, got {line_integrals.shape}")
+        data = np.ascontiguousarray(line_integrals, dtype=np.float32)
+        image = itk.image_view_from_array(data)
+        dx, dy = c.pixel_size
+        image.SetSpacing((dx, dy, 1.0))
+        image.SetOrigin((-(expected[2]-1)*dx/2, -(expected[1]-1)*dy/2, 0.0))
+        projections = image
+        if self.gpu:
+            projections = self.GPUImageType.New()
+            projections.SetPixelContainer(image.GetPixelContainer())
+            projections.CopyInformation(image)
+            projections.SetBufferedRegion(image.GetBufferedRegion())
+            projections.SetRequestedRegion(image.GetRequestedRegion())
+        return self.correct_and_crop(self.itk_to_sitk(self.fdk(projections)))
 
     def reconstruct(self, proj_dir):
         proj_reader, angles = self.read_projections(proj_dir)

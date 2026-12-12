@@ -2,6 +2,55 @@
 
 SimCBCTgenerator is a framework for generating simulated CBCT data around one main path: motion model -> projection generation -> reconstruction. It exposes that core through simple user-facing pipelines for reconstruction training, segmentation, and regression workflows.
 
+## V2 alpha
+
+To reconstruct a CT with one scanner preset, run the following after installation.
+
+```bash
+uv run simcbct run ct.nii.gz cbct.mha --scanner elekta_xvi
+```
+
+Choose `elekta_xvi` (default) or `varian_obi`. Both use the existing vendor geometry, beam parameters and RTK reconstruction filters. These research presets have not been independently validated against clinical protocols.
+
+| Quality | Primary | Scatter |
+| --- | --- | --- |
+| `fast` | Monochromatic | One flat estimate per view |
+| `balanced` (default) | Polychromatic | 4,096 QMC paths per 8 views |
+| `reference` | Polychromatic | 16,384 QMC paths every view |
+
+Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default reconstruction applies scatter subtraction when scatter was simulated and water beam-hardening correction for polychromatic projections. Scatter subtraction uses a blurred, scaled version of the simulated scatter. It does not estimate scatter independently from measured data.
+
+### Compare corrections on identical frames
+
+```bash
+uv run simcbct acquire ct.nii.gz scan.npz --scanner varian_obi --quality balanced --seed 7
+uv run simcbct reconstruct scan.npz corrected.mha
+uv run simcbct reconstruct scan.npz no_scatter_correction.mha --no-scatter-correction
+uv run simcbct reconstruct scan.npz uncorrected.mha --no-scatter-correction --no-beam-hardening-correction
+```
+
+The Python API keeps projections in memory. Only `save` writes an acquisition.
+
+```python
+import SimpleITK as sitk
+from simcbctgenerator import Acquisition, Simulator
+
+sim = Simulator(scanner="elekta_xvi", quality="balanced")
+scan = sim.acquire(ct=sitk.ReadImage("ct.nii.gz"), seed=7)
+corrected = sim.reconstruct(scan)
+uncorrected = sim.reconstruct(
+    scan, scatter_correction=False, beam_hardening_correction=False
+)
+scan.save("scan.npz")
+replayed = Acquisition.load("scan.npz").reconstruct()
+```
+
+- Supply a scalar 3D CT in HU. V2 centers the scanner at the CT midpoint and returns images in isocenter-relative LPS coordinates. Resample oblique inputs before use.
+- Use `motion=MotionConfig(...)` and `motion_surrogate=...` for aligned masks, or pass `--motion motion.json` with a serialized MotionConfig. Automatic mask generation requires the segmentation extra. The acquisition seed controls Poisson noise. Set the motion seed separately for timing jitter.
+- `scan.frames` holds uncorrected, flood-normalized uint16 detector values in view, row, column order. Archives also include the resolved system configuration, incident counts, scatter data, water correction coefficients and motion settings. Portable archives require fixed geometry. A 360-view 1024² stack alone takes 720 MiB. Allow additional memory for scatter, float projections and reconstruction.
+- For custom geometry, pass `Simulator(config=system_config)`. Use `scanner_config("varian_obi", "balanced")` as the `system_config` argument of the existing projection, segmentation or regression pipeline. Those workflows retain their file-based reconstruction. V2 replay switches belong to `Acquisition.reconstruct`.
+- For existing custom Varian INI files, add `vendor = varian` under `[PhysicsConfig]`. Filtration no longer selects gantry orientation or reconstruction filters. Polychromatic pipelines now default to the shared 200 and 1500 HU material thresholds. Projection-only calls no longer reconstruct a CBCT.
+
 ## What To Use
 
 - `ProjectionPipeline`: generate supervised reconstruction training examples from a planning CT, including simulated projections and the corresponding reconstruction target.
@@ -32,7 +81,7 @@ If you see an error like `cupy.cuda.compiler.CompileException` with `nvcc` retur
 
 ## Installation
 
-From the project root:
+The editable dependency requires a sibling checkout at `../momo-torch`. From the project root, run
 
 ```bash
 uv sync

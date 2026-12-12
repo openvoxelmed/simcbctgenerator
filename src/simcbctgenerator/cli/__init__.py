@@ -1,8 +1,6 @@
-"""Command-line entrypoint modules."""
+"""Load legacy CLI entry points only when requested."""
 
-from .reconstruction import main as reconstruction_main, pipeline as reconstruction_pipeline
-from .regression import main as regression_main, pipeline as regression_pipeline
-from .segmentation import main as segmentation_main, pipeline as segmentation_pipeline
+from importlib import import_module
 
 __all__ = [
     "segmentation_main",
@@ -12,3 +10,10 @@ __all__ = [
     "regression_main",
     "regression_pipeline",
 ]
+
+
+def __getattr__(name):
+    if name not in __all__:
+        raise AttributeError(name)
+    module, function = name.split("_")
+    return getattr(import_module(f".{module}", __name__), function)

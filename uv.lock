@@ -2465,7 +2465,7 @@ wheels = [
 
 [[package]]
 name = "simcbctgenerator"
-version = "0.2.0"
+version = "2.0.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "cupy-cuda12x" },

@@ -72,12 +72,13 @@ class DRRGenerator:
     scatter: QMCScatter | None = None  # set by set_projector when scatter_model == "qmc"
     water_coefficients: torch.Tensor | None = None  # set by set_projector when water_correction is on
 
-    def __init__(self, output_dir: Path, system_config: CBCTSystemConfig):
+    def __init__(self, output_dir: Path | None, system_config: CBCTSystemConfig):
         self.system_config = system_config
         self.output_dir = output_dir
         self.projector: NanoProjector = None
         self.lps_from_ijk: geo.FrameTransform = None
-        self.delete_projections()
+        if output_dir is not None:
+            self.delete_projections()
         self._define_scatter()
 
         # Spectral data (generated once, reused for all projections): polychromatic
@@ -114,7 +115,7 @@ class DRRGenerator:
         file_path = Path(f'{outdir}/{index:04d}.mhd')
         sitk.WriteImage(sitkimg, file_path)
 
-    def set_projector(self, iso_center:np.ndarray = np.array([0,0,0])):
+    def set_projector(self, iso_center:np.ndarray = np.array([0,0,0]), *, prepare_water=False):
         # Get initial offset (first projection or fixed offset)
         initial_offset_x = self.system_config.geometry.detector_offset
         initial_offset_y = 0.0
@@ -169,7 +170,7 @@ class DRRGenerator:
         self.water_coefficients = None
         if physics.water_correction and self.spectral_data is None:
             logger.warning('water_correction needs polychromatic projection; ignored')
-        elif physics.water_correction:
+        elif physics.water_correction or prepare_water:
             # One polynomial per detector column: the physical beam and the spectral bowtie
             # vary along the columns only, so the middle row's spectra stand for all rows.
             weights = (np.asarray(self.spectral_data.spectrum) if pixel_spectrum is None
@@ -195,16 +196,7 @@ class DRRGenerator:
             )
 
     def _drr_alpha(self, angle: float) -> float:
-        """Map clinical gantry angle to DRR projector alpha.
-
-        Elekta XVI angles are 180° offset from the DRR coordinate system,
-        so a +180 correction is applied.  Varian OBI angles align directly —
-        no offset needed.
-
-        Elekta is identified by filtration_material == 'al' (Varian uses 'ti').
-        """
-        is_elekta = self.system_config.physics.filtration_material.lower() == 'al'
-        return float(angle) + 180.0 if is_elekta else float(angle) + 90.0
+        return self.system_config.gantry_angle(angle)
 
     def create_projections(self, angle: float):
         """Create projection at specified angle.
@@ -219,17 +211,17 @@ class DRRGenerator:
         return self.projector.project(self.cbct.get_camera_projection())
 
     @torch.no_grad()
-    def scatter_map(self, index: int) -> torch.Tensor:
+    def scatter_map(self, index: int, *, moving=False) -> torch.Tensor:
         """QMC scatter counts (height, width) for view ``index``.
 
         One map is computed per block of ``scatter_view_step`` views, at the block's
-        middle angle, and reused for every view of the block (nearest angle).
+        middle angle for static CT or first angle for motion to match the CT time.
         """
         step = self.system_config.physics.scatter_view_step
         block = index // step
         if self._scatter_block != block:
             angles = self.system_config.effective_angles
-            self._move_to(angles[min(block * step + step // 2, len(angles) - 1)])
+            self._move_to(angles[min(block * step + (0 if moving else step // 2), len(angles) - 1)])
             self._scatter = self.scatter(
                 self.cbct.get_camera_projection(), self.cbct.source_to_detector_distance,
                 self.acquisition.incident().detach(),
@@ -253,19 +245,28 @@ class DRRGenerator:
         else:
             self.cbct.move_to(beta=90, alpha=alpha)
 
+    def attenuation(self, hu):
+        scale = 53220.0 if self.spectral_data is None else 10000.0 / self.spectral_data.mu_ref_water
+        return ((hu + 1000.0) / scale).clamp_min_(0).contiguous()
+
+    @torch.no_grad()
+    def frames(self, ct_generator=None, generator=None):
+        """Yield detector values, line integrals and optional scatter counts."""
+        step = self.system_config.physics.scatter_view_step if self.scatter is not None else 1
+        for i, angle in enumerate(tqdm(self.system_config.effective_angles, desc="Projecting")):
+            if ct_generator is not None:
+                volume = self.attenuation(ct_generator.dynamic_hu(i))
+                self.projector.update_volume(volume)
+                if self.scatter is not None and i % step == 0:
+                    self.scatter.update_volume(volume * self.scatter_scale)
+            scatter = self.scatter_map(i, moving=ct_generator is not None) if self.scatter is not None else None
+            lines = self.create_projections(angle)
+            yield self.add_noise_and_scatter(lines, generator=generator, scatter=scatter), lines, scatter
+
     def convert_patient_volume(self, patient, origin=None):
         spacing = patient.ct_image.GetSpacing()
-        # HU -> density (linear attenuation in mm^-1) as a ZYX CUDA tensor.
-        # Uses spectral mu_ref_water when polychromatic, otherwise the
-        # original fixed constant for ~120 kVp effective energy.
         ct = torch.as_tensor(patient.ct_array, dtype=torch.float32, device="cuda")
-        if self.spectral_data is not None:
-            mu_ref = self.spectral_data.mu_ref_water          # cm^-1
-            density = mu_ref * (ct + 1000.0) / 10000.0        # mm^-1
-        else:
-            density = (ct + 1000) / 53220                     # original
-
-        self.density = density.clamp_min(0.0).contiguous()    # air / below-air -> 0
+        self.density = self.attenuation(ct)
 
         # Use the center of the volume as the "world" coordinates. The origin is the (0, 0, 0) index of the volume in the world frame.
         if self.lps_from_ijk is None:
@@ -314,7 +315,7 @@ class DRRGenerator:
         Applied to the frame before it is written, as the scanner corrects its raw frames
         before FDK: the reconstruction then reads corrected frames with the same open beam and
         needs neither the scatter maps nor the spectra. Scatter is corrected first, then water.
-        ``scatter`` is the view's qmc map (None for the flat model), as for ``add_noise_and_scatter``.
+        Pass the same scatter counts used to generate the frame.
         """
         physics = self.system_config.physics
         raw = getattr(physics, "saturation_mode", "flood") == "raw"
@@ -364,25 +365,8 @@ class DRRGenerator:
         if self.system_config.physics.no_noise:
             logger.info('Poisson noise simulation disabled (no_noise=True)')
 
-        # Determine description for progress bar
-        desc = "Generating projections with motion" if ct_generator else "Generating projections (static)"
-
-        for i, angle in enumerate(pbar := tqdm(self.system_config.effective_angles, desc=desc)):
-            # Update volume with deformed CT if motion is enabled
-            if ct_generator is not None:
-                volume = torch.from_dlpack(ct_generator.generate_dynamic_4d_CT(i))
-                self.projector.update_volume(volume)
-                if self.scatter is not None and i % self.system_config.physics.scatter_view_step == 0:
-                    self.scatter.update_volume(volume * self.scatter_scale)
-
-            pbar.set_description(f'{desc} - angle: {angle:.1f}°')
-
-            # Generate projection; RTK reads the uint16 frames with I0 = 65535
-            scatter = self.scatter_map(i) if self.scatter is not None else None
-            line_integrals = self.create_projections(angle)
-            with torch.no_grad():
-                frame = self.add_noise_and_scatter(line_integrals, generator=generator, scatter=scatter)
-                frame = self.precorrect(frame, line_integrals, scatter=scatter)
+        for i, (frame, lines, scatter) in enumerate(self.frames(ct_generator, generator)):
+            frame = self.precorrect(frame, lines, scatter=scatter)
             frame = frame.cpu().numpy().astype(np.uint16)
 
             # Save or collect projections

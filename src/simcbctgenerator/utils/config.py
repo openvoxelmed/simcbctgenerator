@@ -320,9 +320,13 @@ class CBCTSystemConfig(BaseModel):
     Replaces ReconConfig. Composes physics, geometry, and reconstruction volume configs
     into a single system configuration.
     """
+    vendor: Vendor = Vendor.ELEKTA
     physics: PhysicsConfig
     geometry: GeometryConfig
     reconstruction_volume: ReconstructionVolumeConfig
+
+    def gantry_angle(self, angle: float) -> float:
+        return float(angle) + (180.0 if self.vendor == Vendor.ELEKTA else 90.0)
 
     # Private cache for geometry_data accessed through geometry
     _geometry_data: Optional[RTKGeometryData] = PrivateAttr(default=None)
@@ -350,6 +354,7 @@ class CBCTSystemConfig(BaseModel):
             detector_pixels_w = 1024
 
         return cls(
+            vendor=vendor,
             physics=PhysicsConfig(
                 photon_flux=None,
                 spr=defaults["spr"],
@@ -432,12 +437,14 @@ class CBCTSystemConfig(BaseModel):
         physics_values = section_dict("PhysicsConfig")
         # ConfigParser lowercases INI keys; restore case-sensitive model names
         # such as mAs, T1 and T2 before validation.
+        vendor = Vendor.from_value(physics_values.pop("vendor", "elekta"))
         physics_names = {name.lower(): name for name in PhysicsConfig.model_fields}
         physics = PhysicsConfig(**{physics_names.get(key, key): value
                                   for key, value in physics_values.items()})
         geometry = GeometryConfig(**section_dict("GeometryConfig"))
         reconstruction_volume = ReconstructionVolumeConfig(**section_dict("ReconstructionVolumeConfig"))
         return cls(
+            vendor=vendor,
             physics=physics,
             geometry=geometry,
             reconstruction_volume=reconstruction_volume,

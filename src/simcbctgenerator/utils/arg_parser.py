@@ -236,6 +236,10 @@ def add_4d_ct_arguments(parser):
 def add_physics_arguments(parser):
     """Add X-ray physics and execution parameters for projection generation."""
     group = parser.add_argument_group('Physics and execution settings')
+    group.add_argument("--vendor", choices=["elekta", "varian"])
+    group.add_argument("--filtration_material")
+    group.add_argument("--filtration_mm", type=float)
+    group.add_argument("--inherent_filtration_al_mm", type=float)
     # X-ray physics parameters
     group.add_argument('--photon_flux', type=int, help='Photon count per pixel per mAs')
     group.add_argument('--spr', type=float, help='Scatter-to-Primary Ratio')

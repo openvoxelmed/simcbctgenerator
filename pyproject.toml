@@ -1,6 +1,6 @@
 [project]
 name = "simcbctgenerator"
-version = "0.2.0"
+version = "2.0.0a1"
 description = "Framework for generating simulated CBCTs with realistic noise and breathing motion"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -93,6 +93,7 @@ allow-direct-references = true
 "test/test_scripts/*.py" = ["E402"]
 
 [project.scripts]
+simcbct = "simcbctgenerator.cli.simulate:main"
 simcbct-pipeline-segmentation = "simcbctgenerator.cli.segmentation:pipeline"
 simcbct-pipeline-regression = "simcbctgenerator.cli.regression:pipeline"
 simcbct-pipeline-reconstruction = "simcbctgenerator.cli.reconstruction:pipeline"

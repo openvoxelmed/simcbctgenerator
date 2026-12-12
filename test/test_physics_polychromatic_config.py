@@ -28,8 +28,8 @@ def test_polychromatic_metadata_config_preserves_thresholds_and_filtration():
     )
 
     assert system_config.physics.polychromatic is True
-    assert system_config.physics.T1 == -200.0
-    assert system_config.physics.T2 == 400.0
+    assert system_config.physics.T1 == 200.0
+    assert system_config.physics.T2 == 1500.0
     assert system_config.physics.inherent_filtration_al_mm == 2.5
     assert system_config.physics.filtration_material == "Ti"
     assert system_config.physics.filtration_mm == 0.4

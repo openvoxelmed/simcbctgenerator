@@ -57,13 +57,13 @@ def test_profile_matches_numpy_legacy(kind):
 
 
 @pytest.mark.parametrize("attenuated", [True, False])
-def test_scatter_matches_legacy_numpy(attenuated):
+def test_flat_scatter_requires_an_attenuating_object(attenuated):
     m = model()
     p = np.linspace(0.8, 4, 21).reshape(3, 7) if attenuated else np.full((3, 7), 0.2)
     i0 = m.incident().numpy()
     primary = np.exp(-p) * i0
     selected = primary[np.exp(-p) < 0.5]
-    scatter = 1.6 * (np.percentile(selected, 5) if selected.size else i0)
+    scatter = 1.6 * (np.percentile(selected, 5) if selected.size else 0.0)
     np.testing.assert_allclose(
         m.mean_counts(torch.from_numpy(p)).numpy(), primary + scatter, rtol=1e-12
     )

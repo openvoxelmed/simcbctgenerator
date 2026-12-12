@@ -160,6 +160,7 @@ class ProjectionPipeline(BaseModel):
             random_motion_frequency_range=random_motion_frequency_range,
             random_motion_uncertainty_range=random_motion_uncertainty_range,
             cleanup_temp=False,
+            projections_only=True,
         )
         return result.projections, result.system_config
 

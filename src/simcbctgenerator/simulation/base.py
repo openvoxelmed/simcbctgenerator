@@ -12,7 +12,7 @@ from simcbctgenerator.utils.config import CBCTSystemConfig, MotionConfig
 
 @dataclass
 class SimulationResult:
-    cbct: sitk.Image
+    cbct: Optional[sitk.Image]
     fov_mask: Optional[sitk.Image]
     system_config: Optional[CBCTSystemConfig] = None
     projections: Optional[sitk.Image] = None

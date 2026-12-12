@@ -18,12 +18,15 @@
 
 """SimCBCTGenerator - Framework for generating simulated CBCTs with realistic noise and motion."""
 
-__version__ = "0.2.0"
+__version__ = "2.0.0a1"
 
 from importlib import import_module
 
 # Keep tensor-only motion imports independent of the CUDA simulation stack.
 _EXPORT_MODULES = {
+    "Simulator": ".simulator",
+    "Acquisition": ".simulator",
+    "scanner_config": ".simulator",
     "Patient": ".patient",
     "FourDCTGenerator": ".generate_4d_ct",
     "DRRGenerator": ".generate_projections",
@@ -61,6 +64,7 @@ def __dir__():
 
 
 __all__ = [
+    "Simulator", "Acquisition", "scanner_config",
     "__version__",
     "Patient",
     "PatientConfig",

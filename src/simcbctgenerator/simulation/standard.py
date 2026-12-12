@@ -78,8 +78,6 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
             "no_scatter": self.no_scatter,
             "no_noise": self.no_noise,
         }
-        if self.polychromatic:
-            physics_updates.update({"T1": -200.0, "T2": 400.0})
 
         system_config = system_config.with_physics(**physics_updates)
 
@@ -106,8 +104,6 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
                 "polychromatic": self.polychromatic,
                 "no_scatter": self.no_scatter,
                 "no_noise": self.no_noise,
-                "T1": -200.0 if self.polychromatic else physics.T1,
-                "T2": 400.0 if self.polychromatic else physics.T2,
             })
             system_config = system_config.model_copy(update={"physics": physics})
 
@@ -223,6 +219,7 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
         random_motion_frequency_range: Tuple[float, float] = (12.0, 20.0),
         random_motion_uncertainty_range: Tuple[float, float] = (0.01, 0.05),
         cleanup_temp: bool = True,
+        projections_only: bool = False,
     ) -> SimulationResult:
         if motion_config is not None and random_motion_type is not None:
             raise ValueError("Provide either motion_config or random_motion_type, not both.")
@@ -261,7 +258,7 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
                 motion_type=random_motion_type,
                 amplitude_range=random_motion_amplitude_range,
                 frequency_range=random_motion_frequency_range,
-                time_per_projection=MANUFACTURER_DEFAULTS[self.vendor.value]["time_per_projection"],
+                time_per_projection=MANUFACTURER_DEFAULTS[system_config.vendor.value]["time_per_projection"],
                 uncertainty_range=random_motion_uncertainty_range,
             )
             self._save_motion_config(output_dir, active_motion_config)
@@ -282,6 +279,9 @@ class StandardCBCTSimulator(BaseCBCTSimulator):
 
         if save_stacked and projections is not None:
             self._save_stacked_projections(projections, output_dir, system_config, include_beam_profile)
+
+        if projections_only:
+            return SimulationResult(cbct=None, fov_mask=None, system_config=system_config, projections=projections)
 
         reconstructor = SyntheticCBCTReconstruction(system_config, gpu=self.gpu)
         simulated_cbct = reconstructor.reconstruct(proj_dir)

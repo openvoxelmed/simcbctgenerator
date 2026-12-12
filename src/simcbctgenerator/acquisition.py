@@ -309,7 +309,7 @@ class SharedAcquisition(nn.Module):
         elif self.scatter_enabled:
             attenuated = primary[transmission < 0.5]
             baseline = (
-                torch.quantile(attenuated, 0.05) if attenuated.numel() else incident
+                torch.quantile(attenuated, 0.05) if attenuated.numel() else primary.new_zeros(())
             )
             scatter = self.log_spr.exp() * baseline
             if not scatter_gradient:

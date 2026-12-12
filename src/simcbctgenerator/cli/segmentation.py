@@ -73,6 +73,7 @@ def main(patient_path: Path,
     logger.info(f'Initialized synthetic CBCT pipeline with {method} method')
 
     pipeline = SegmentationPipeline(
+        vendor=system_config.vendor if system_config else "elekta",
         method=method,
         organ_list=list(patient_config.export_structures),
         priority=list(patient_config.priority),
@@ -191,7 +192,12 @@ def pipeline():
         )
 
         # Create sub-configs
+        vendor = args_dict.get("vendor") or "elekta"
+        defaults = CBCTSystemConfig.for_vendor(vendor).physics
         physics_config = PhysicsConfig(
+            filtration_material=args_dict.get("filtration_material") or defaults.filtration_material,
+            filtration_mm=defaults.filtration_mm if args_dict.get("filtration_mm") is None else args_dict["filtration_mm"],
+            inherent_filtration_al_mm=defaults.inherent_filtration_al_mm if args_dict.get("inherent_filtration_al_mm") is None else args_dict["inherent_filtration_al_mm"],
             photon_flux=args_dict['photon_flux'],
             mAs=args_dict['mas'],
             spr=args_dict['spr'],
@@ -200,8 +206,8 @@ def pipeline():
             bp_amplitude=args_dict['bp_amplitude'],
             bp_std=args_dict['bp_std'],
             polychromatic=args_dict['polychromatic'],
-            T1=args_dict['T1'],
-            T2=args_dict['T2'],
+            T1=defaults.T1 if args_dict['T1'] is None else args_dict['T1'],
+            T2=defaults.T2 if args_dict['T2'] is None else args_dict['T2'],
             threads=args_dict.get('threads', 8),
             max_block_index=args_dict.get('max_block_index', 200),
             no_scatter=args_dict.get('no_scatter', False),
@@ -230,6 +236,7 @@ def pipeline():
 
         # Create composite system config
         system_config = CBCTSystemConfig(
+            vendor=vendor,
             physics=physics_config,
             geometry=geometry_config,
             reconstruction_volume=reconstruction_volume_config
