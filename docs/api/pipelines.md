@@ -68,6 +68,16 @@ Use `--ct-labels` and `--cbct-labels` to reuse full-grid IMPACT-Seg label maps. 
 
 Inspect `organ_metrics.json` with the two label volumes. The default checks cover bladder, both femurs, both hip bones and sacrum. Each row reports within-FOV volumes in mL, Dice and centroid separation in mm. Missing structures have null scores. Truncation and segmentation errors affect these measurements. Use independent contours or landmarks to investigate discrepancies before accepting a pair.
 
+### Optional pelvic sCT model
+
+For pelvic CBCT, `--pelvis-sct` predicts the air-copy source with the [published pelvic checkpoint](https://huggingface.co/zimmeryWo/simcbctgenerator-sct-model-PELVIS). The first requested run downloads the pinned TorchScript weights (about 390 MiB) and metadata to the Hugging Face cache. Inference runs locally on CUDA when available, otherwise CPU. Set `HF_HUB_OFFLINE=1` to reuse cached files without network access.
+
+```bash
+uv run --extra pelvis simcbct register test/test_data/ct.nii.gz test/test_data/cbct.nii.gz output/pelvis --cbct-background 0 --pelvis-sct
+```
+
+In Python pass `pelvis_sct=True` to `RegressionPipeline.run`. The output includes the prediction (`pelvis_sct`), blended target (`virtual_ct`) and original registration (`registered_ct`). The flag is off by default and mutually exclusive with `--air-source-hu`. Registration and optional IMPACT-Seg evaluation still use the original measured CBCT. Use a separate calibrated source for other anatomical regions.
+
 ### COBRA air-cavity target
 
 Use `--air-source-hu` with a calibrated CBCT or corrected synthetic CT on the measured grid. The example below runs the optional predictor from a local COBRA preprocessing checkout with its own checkpoint. The measured pelvic example uses unsigned intensities and needs this correction.

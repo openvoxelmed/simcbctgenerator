@@ -127,6 +127,7 @@ class RegressionPipeline:
         crop_to_fov=True,
         cbct_background=None,
         air_source_hu=None,
+        pelvis_sct=False,
         body_mask=None,
         lung_mask=None,
         impact_seg_executable=None,
@@ -141,8 +142,14 @@ class RegressionPipeline:
         image for COBRA blending. Explicit label maps override IMPACT-Seg per input.
         The returned registered_ct always preserves the original registration.
         """
-        if air_source_hu is None and (body_mask is not None or lung_mask is not None):
-            raise ValueError("Body and lung masks require air_source_hu")
+        if pelvis_sct and air_source_hu is not None:
+            raise ValueError("Choose either pelvis_sct or air_source_hu")
+        if (
+            not pelvis_sct
+            and air_source_hu is None
+            and (body_mask is not None or lung_mask is not None)
+        ):
+            raise ValueError("Body and lung masks require air_source_hu or pelvis_sct")
         if organs is not None and not (
             impact_seg_executable or (ct_labels is not None and cbct_labels is not None)
         ):
@@ -183,6 +190,11 @@ class RegressionPipeline:
             cbct_image=target_cbct, registered_ct=registered_ct, fov_mask=fov_mask
         )
         result = {"transform_path": transform_path}
+        if pelvis_sct:
+            from ..registration.pelvis import pelvis_sct as predict_pelvis
+
+            air_source_hu = predict_pelvis(target_cbct)
+            images["pelvis_sct"] = air_source_hu
         if impact_seg_executable or ct_labels is not None or cbct_labels is not None:
             from ..registration.evaluation import impact_seg, organ_agreement
 

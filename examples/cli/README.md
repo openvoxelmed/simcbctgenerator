@@ -45,3 +45,5 @@ pair = pipeline.run(ct, "output/impact", cbct_image=measured_cbct,
 ```
 
 `registration/impact_displacement.mha` stores a pull field in LPS millimetres on the full fixed CBCT grid. It samples the rigidly aligned CT when rigid registration is enabled. Keep the rigid parameters too. Check the original CT, rigid CT, warped CT, field and measured CBCT together before using a pair for training. A finite field alone cannot establish anatomical accuracy.
+
+For optional [pelvic sCT inference](../../docs/api/pipelines.md#optional-pelvic-sct-model), use `uv run --extra pelvis simcbct register ct.nii.gz cbct.nii.gz output/pelvis --pelvis-sct`. The model is downloaded only on request.

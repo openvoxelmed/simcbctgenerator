@@ -168,6 +168,8 @@ See [real-data inspection tests](examples/README.md) and [native IMPACT setup](e
 
 See [standalone Elastix, IMPACT-Seg evaluation and COBRA air copying](docs/api/pipelines.md#standalone-elastix-and-organ-evaluation). The pipeline evaluates the original registration and returns the air-corrected target separately as `virtual_ct`.
 
+For optional [pelvic sCT inference](docs/api/pipelines.md#optional-pelvic-sct-model), use `uv run --extra pelvis simcbct register ct.nii.gz cbct.nii.gz output/pelvis --pelvis-sct`. The model is downloaded only on request.
+
 ## Moving to V2
 
 | Previous workflow | V2 |

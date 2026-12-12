@@ -127,3 +127,58 @@ def test_standalone_elastix_uses_model_and_fixed_grid(tmp_path, monkeypatch):
     assert calls == ["elastix", "transformix"]
     assert result["registered_ct"].IsSameImageGeometryAs(cbct)
     assert result["transform_path"].is_file()
+
+
+def test_optional_pelvis_sct(tmp_path, monkeypatch):
+    from simcbctgenerator.registration import pelvis
+    from simcbctgenerator.cli.simulate import main
+
+    ct, cbct = pair()
+    calls = []
+
+    def predict(image):
+        calls.append(image.GetSize())
+        return image
+
+    monkeypatch.setattr(pelvis, "pelvis_sct", predict)
+    pipe = RegressionPipeline(use_rigid=False)
+    assert "virtual_ct" not in pipe.run(ct, tmp_path, cbct, cbct_background=-1024)
+    with pytest.raises(ValueError, match="either"):
+        pipe.run(ct, tmp_path, cbct, pelvis_sct=True, air_source_hu=cbct)
+    assert not calls
+    for name, image in (("ct", ct), ("cbct", cbct)):
+        sitk.WriteImage(image, str(tmp_path / f"{name}.mha"))
+    args = [
+        "register",
+        str(tmp_path / "ct.mha"),
+        str(tmp_path / "cbct.mha"),
+        str(tmp_path / "out"),
+        "--no-rigid",
+        "--cbct-background",
+        "-1024",
+        "--pelvis-sct",
+    ]
+    with pytest.raises(SystemExit):
+        main(args + ["--air-source-hu", "other.mha"])
+    main(args)
+    assert calls == [cbct.GetSize()]
+    for name in ("registered_ct", "pelvis_sct", "virtual_ct"):
+        assert (tmp_path / "out" / f"{name}.mha").is_file()
+
+
+def test_pelvis_tiling_preserves_grid_and_hu(monkeypatch):
+    from simcbctgenerator.registration import pelvis
+    import torch
+
+    _, image = pair()
+    meta = {
+        "inference_config": {"patch_size": [32, 32, 32], "tile_step_size": 0.5},
+        "normalization": dict.fromkeys(["input", "output"], dict(mean=-300, std=400)),
+    }
+    monkeypatch.setattr(pelvis, "_checkpoint", lambda: ("fake", meta))
+    monkeypatch.setattr(torch.jit, "load", lambda *a, **kw: torch.nn.Identity())
+    output = pelvis.pelvis_sct(image, device="cpu")
+    assert output.IsSameImageGeometryAs(image)
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(output), sitk.GetArrayFromImage(image), atol=0.001
+    )

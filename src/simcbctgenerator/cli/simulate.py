@@ -91,7 +91,13 @@ def main(argv=None):
     register.add_argument(
         "--libtorch-dir", type=Path, help="Plugin runtime library directory"
     )
-    register.add_argument(
+    air = register.add_mutually_exclusive_group()
+    air.add_argument(
+        "--pelvis-sct",
+        action="store_true",
+        help="Predict pelvic sCT with the optional Hugging Face model and blend air cavities",
+    )
+    air.add_argument(
         "--air-source-hu",
         type=Path,
         help="Calibrated CBCT or corrected sCT on the CBCT grid for COBRA cavity blending",
@@ -185,6 +191,7 @@ def main(argv=None):
                 "cbct_image",
                 "fov_mask",
                 "virtual_ct",
+                "pelvis_sct",
                 "ct_air",
                 "cbct_air",
                 "air_weight",
@@ -257,8 +264,12 @@ def main(argv=None):
                 parser.error(
                     "Configure standalone IMPACT settings in the elastix parameter file"
                 )
-            if not args.air_source_hu and (args.body_mask or args.lung_mask):
-                parser.error("Cavity masks require --air-source-hu")
+            if (
+                not args.pelvis_sct
+                and not args.air_source_hu
+                and (args.body_mask or args.lung_mask)
+            ):
+                parser.error("Cavity masks require --air-source-hu or --pelvis-sct")
 
             def read_optional(path):
                 return sitk.ReadImage(str(path)) if path else None
@@ -284,6 +295,7 @@ def main(argv=None):
                 sitk.ReadImage(str(args.cbct)),
                 cbct_background=args.cbct_background,
                 air_source_hu=read_optional(args.air_source_hu),
+                pelvis_sct=args.pelvis_sct,
                 body_mask=read_optional(args.body_mask),
                 lung_mask=read_optional(args.lung_mask),
                 impact_seg_executable=args.impact_seg,
