@@ -126,8 +126,27 @@ class RegressionPipeline:
         *,
         crop_to_fov=True,
         cbct_background=None,
+        air_source_hu=None,
+        body_mask=None,
+        lung_mask=None,
+        impact_seg_executable=None,
+        ct_labels=None,
+        cbct_labels=None,
+        organs=None,
         **options,
     ):
+        """Register first, measure organ agreement on unedited volumes, then optionally build a virtual CT.
+
+        All auxiliary images must share the full fixed grid. Supply a corrected HU
+        image for COBRA blending. Explicit label maps override IMPACT-Seg per input.
+        The returned registered_ct always preserves the original registration.
+        """
+        if air_source_hu is None and (body_mask is not None or lung_mask is not None):
+            raise ValueError("Body and lung masks require air_source_hu")
+        if organs is not None and not (
+            impact_seg_executable or (ct_labels is not None and cbct_labels is not None)
+        ):
+            raise ValueError("Organ evaluation requires both label maps or IMPACT-Seg")
         output_dir = Path(output_dir)
         if cbct_image is None:
             patient = (
@@ -160,19 +179,41 @@ class RegressionPipeline:
         if fov_mask is None:
             fov_mask = _create_fov_mask(target_cbct)
 
-        if crop_to_fov:
-            logger.info("Cropping to FOV bounding box")
-            cropped = _crop_to_mask(
-                {"cbct": target_cbct, "ct": registered_ct, "mask": fov_mask},
-                fov_mask,
-            )
-            target_cbct = cropped["cbct"]
-            registered_ct = cropped["ct"]
-            fov_mask = cropped["mask"]
+        images = dict(
+            cbct_image=target_cbct, registered_ct=registered_ct, fov_mask=fov_mask
+        )
+        result = {"transform_path": transform_path}
+        if impact_seg_executable or ct_labels is not None or cbct_labels is not None:
+            from ..registration.evaluation import impact_seg, organ_agreement
 
-        return {
-            "cbct_image": target_cbct,
-            "registered_ct": registered_ct,
-            "fov_mask": fov_mask,
-            "transform_path": transform_path,
-        }
+            if (ct_labels is None or cbct_labels is None) and not impact_seg_executable:
+                raise ValueError(
+                    "Provide both sets of organ labels or an IMPACT-Seg executable"
+                )
+            if ct_labels is None:
+                ct_labels = impact_seg(registered_ct, impact_seg_executable)
+            if cbct_labels is None:
+                cbct_labels = impact_seg(target_cbct, impact_seg_executable)
+            result["organ_metrics"] = organ_agreement(
+                ct_labels, cbct_labels, fov_mask, organs
+            )
+            images.update(ct_labels=ct_labels, cbct_labels=cbct_labels)
+            if air_source_hu is not None and lung_mask is None and organs is None:
+                lung_mask = ((ct_labels >= 13) & (ct_labels <= 17)) | (
+                    (cbct_labels >= 13) & (cbct_labels <= 17)
+                )
+        if air_source_hu is not None:
+            from ..registration.cavities import copy_air_cavities
+
+            images.update(
+                copy_air_cavities(
+                    registered_ct,
+                    air_source_hu,
+                    fov_mask,
+                    body_mask=body_mask,
+                    lung_mask=lung_mask,
+                )
+            )
+        if crop_to_fov:
+            images = _crop_to_mask(images, fov_mask)
+        return result | images

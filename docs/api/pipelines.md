@@ -39,6 +39,66 @@ texture = phantom.run(ct)
 
 For measured exposure and panel dimensions use `Simulator.from_metadata("metadata.yaml", scanner="varian_obi", geometry_xml="geometry.xml")`. XML supplies per-view geometry. Keep those files for reproducibility. Use `contrast_mask=` on acquisition to request contrast suppression.
 
+## Standalone Elastix and organ evaluation
+
+The [Elastix 5.3.1 Ubuntu release](https://github.com/SuperElastix/elastix/releases/tag/5.3.1) includes the IMPACT plugin. Keep its `bin` and `lib` directories together. This route runs the two executables with LibTorch 2.8 and needs no Python `itk-impact` installation. The existing ITKImpact route remains available. The included parameter map is an experimental single-resolution CPU B-spline example for the MIND descriptor. Its settings differ from ITKImpact's dense optimizer.
+
+Run from the repository root on Linux. Use trusted binaries and model files only. The runtime goes into a separate directory so the simulation environment keeps its own PyTorch.
+
+```bash
+tools=.venv/registration
+mkdir -p "$tools"
+curl -fL https://github.com/SuperElastix/elastix/releases/download/5.3.1/elastix-5.3.1-ubuntu.zip -o "$tools/elastix.zip"
+unzip -qo "$tools/elastix.zip" -d "$tools/elastix"
+uv pip install --target "$tools/runtime" --no-deps 'torch==2.8.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+curl -fL https://huggingface.co/VBoussot/impact-torchscript-models/resolve/b0a0f9f4e75e9f768277e7e2bdcc79b08cb9fd0b/MIND/R1D2_3D.pt -o "$tools/mind.pt"
+echo "a3e42f32645721eb13a2a7f71a3682406f5d95199675e14dc062e3f01360b89d  $tools/mind.pt" | sha256sum -c -
+bash examples/cli/run_regression.sh --impact-model "$tools/mind.pt" \
+  --elastix-parameters examples/impact_mind.txt --elastix-bin "$tools/elastix/bin" \
+  --libtorch-dir "$tools/runtime/torch/lib"
+```
+
+The parameter file controls the optimizer and device. The runner replaces each `ImpactModelsPathN` with the supplied single model. The transformation log and full-grid pull field are under `registration/`. The rigid step runs first unless you pass `--no-rigid` for prealigned data.
+
+### Check the registration before copying air
+
+Add `--impact-seg` to the registration command to run [IMPACT-Seg](https://github.com/HEMONCedric/IMPACTSeg) locally on the measured CBCT and unedited registered CT. The optional CLI uses one fine-3D fold on GPU 0. Install it separately with `uv tool install impact-seg-konfai==1.9.0` and supply the executable path after the flag if needed. Model resolution requires network access. The first run downloads weights.
+
+Use `--ct-labels` and `--cbct-labels` to reuse full-grid IMPACT-Seg label maps. Provided maps take priority for each input. A planning CT label map must first be transformed into the fixed frame. For other label conventions supply both maps and an explicit `organs` dictionary in Python.
+
+Inspect `organ_metrics.json` with the two label volumes. The default checks cover bladder, both femurs, both hip bones and sacrum. Each row reports within-FOV volumes in mL, Dice and centroid separation in mm. Missing structures have null scores. Truncation and segmentation errors affect these measurements. Use independent contours or landmarks to investigate discrepancies before accepting a pair.
+
+### COBRA air-cavity target
+
+Use `--air-source-hu` with a calibrated CBCT or corrected synthetic CT on the measured grid. The example below runs the optional predictor from a local COBRA preprocessing checkout with its own checkpoint. The measured pelvic example uses unsigned intensities and needs this correction.
+
+```bash
+uv run python examples/cobra_air_source.py ../COBRA/preprocessing
+bash examples/cli/run_regression.sh --air-source-hu output/inspection/qc/cobra_sct.mha --impact-seg
+```
+
+Combine these flags with either registration backend. Adapted from COBRA preprocessing `VirtualCTCreator` at revision `8b21539`, this step identifies internal air below −250 HU, removes components smaller than 20 mm³ and blends only around differences with a 3 mm margin and a 100 HU cap. The adaptation uses per-axis spacing and a common body and FOV constraint. It estimates the body by thresholding and filling axial holes unless `--body-mask` is supplied. For thoracic cases provide `--lung-mask` or IMPACT-Seg maps for lung exclusion. Inspect these masks before using the target.
+
+`virtual_ct.mha` is a separate regression target. `registered_ct.mha` stays unedited. Inspect `ct_air.mha`, `cbct_air.mha` and `air_weight.mha` to see where copying occurred. The edited target contains information from the input CBCT. Keep it separate from independent validation references.
+
+```python
+from simcbctgenerator import RegressionPipeline
+from simcbctgenerator.registration import RegistrationConfig
+
+config = RegistrationConfig(
+    model_path=".venv/registration/mind.pt",
+    elastix_parameters="examples/impact_mind.txt",
+    elastix_bin=".venv/registration/elastix/bin",
+    libtorch_dir=".venv/registration/runtime/torch/lib",
+)
+pair = RegressionPipeline(use_deformable=True, registration_config=config).run(
+    ct, "output/pair", cbct_image=measured_cbct, cbct_background=0,
+    air_source_hu=corrected_cbct, impact_seg_executable="impact-seg-konfai",
+    crop_to_fov=False,
+)
+print(pair["organ_metrics"])
+```
+
 ## Native IMPACT registration
 
 Rigid alignment uses SimpleElastix. To add deformable alignment, supply a trusted single-output 3D TorchScript model. The [ITKImpact module](https://pypi.org/project/itk-impact/0.2.2/) computes a coarse displacement and refines it with Adam. This is a different optimizer from the former elastix B-spline configuration. The previous container's fallback parameter map used Mattes mutual information.

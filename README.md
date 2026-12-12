@@ -161,10 +161,12 @@ texture = phantom.run(ct)
 
 - **Reconstruction** uses the same class as `Simulator`. Use `run(ct)` for a single CBCT, `acquire(ct)` for replay and `return_result=True` on run or reconstruct for the image and field-of-view mask.
 - **Segmentation** accepts a CT or `patient=patient`. Present label IDs take precedence over patient masks. Missing IDs fall back to patient masks, then optional automatic segmentation. The default label IDs follow organ order from 1. Set `priority=[3, 7]` for explicit IDs. Larger IDs win overlaps. Labels use nearest-neighbor resampling. With motion they describe the reference anatomy. Output includes `label_mask`, `simulated_cbct`, `resampled_ct`, `fov_mask` and CT-space `organ_masks`. A directory saves the first four when available.
-- **Regression** simulates a target when `cbct_image` is omitted. For an existing pair use `RegressionPipeline().run(ct, "output/pair", cbct_image=cbct)` in a common physical frame. Rigid registration is enabled by default. For deformable registration use native ITKImpact with `use_deformable=True` and a model configuration. With both off the CT is resampled to the target grid. The API returns `registered_ct`, `cbct_image`, `fov_mask` and `transform_path`. Set `crop_to_fov=False` to keep the full grid.
+- **Regression** simulates a target when `cbct_image` is omitted. For an existing pair use `RegressionPipeline().run(ct, "output/pair", cbct_image=cbct)` in a common physical frame. Rigid registration is enabled by default. For deformable registration use standalone Elastix or native ITKImpact with `use_deformable=True` and a model configuration. With both off the CT is resampled to the target grid. The API returns `registered_ct`, `cbct_image`, `fov_mask` and `transform_path`. Set `crop_to_fov=False` to keep the full grid.
 - **Phantom** applies a water-normalized measurement and background noise directly in image space. The measurement must contain values above the configured water threshold. The default grid is 410 × 410 × 66 at 1 × 1 × 4 mm. Use `native_grid=True` to preserve the measurement size and spacing. Pass `simulator=phantom` to segmentation for a CPU workflow. Projection physics and correction switches apply only to the projection method.
 
 See [real-data inspection tests](examples/README.md) and [native IMPACT setup](examples/cli/README.md#native-impact-registration).
+
+See [standalone Elastix, IMPACT-Seg evaluation and COBRA air copying](docs/api/pipelines.md#standalone-elastix-and-organ-evaluation). The pipeline evaluates the original registration and returns the air-corrected target separately as `virtual_ct`.
 
 ## Moving to V2
 

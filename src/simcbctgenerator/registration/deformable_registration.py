@@ -41,7 +41,7 @@ class RegistrationEngine:
     def __init__(self, config: RegistrationConfig):
         self.config = config
 
-    def deform(self, fixed, moving, output_dir):
+    def _itk_field(self, fixed, moving):
         """Estimate a pull field on an isotropic grid and resample the HU image once."""
         cfg = self.config
         spacing = cfg.spacing_mm
@@ -78,13 +78,23 @@ class RegistrationEngine:
             else:
                 impact.register(*args)
             field = sitk.ReadImage(str(root / "field.mha"), sitk.sitkVectorFloat64)
+        if not field.IsSameImageGeometryAs(sampled):
+            raise RegistrationError("Incorrect ITKImpact displacement grid")
+        return sitk.Resample(field, fixed)
+
+    def deform(self, fixed, moving, output_dir):
+        if self.config.elastix_parameters:
+            from .elastix import estimate_field
+
+            field = estimate_field(fixed, moving, self.config, output_dir)
+        else:
+            field = self._itk_field(fixed, moving)
         if (
             field.GetNumberOfComponentsPerPixel() != 3
-            or not field.IsSameImageGeometryAs(sampled)
+            or not field.IsSameImageGeometryAs(fixed)
             or not np.isfinite(sitk.GetArrayViewFromImage(field)).all()
         ):
             raise RegistrationError("Invalid IMPACT displacement field")
-        field = sitk.Resample(field, fixed)
         jacobian = sitk.DisplacementFieldJacobianDeterminant(field)
         folded = np.mean(sitk.GetArrayViewFromImage(jacobian) <= 0)
         if folded:
@@ -222,7 +232,7 @@ class RegistrationEngine:
     ) -> Tuple[sitk.Image, Optional[Path]]:
         """Register CT to CBCT (CBCT as fixed, CT as moving).
 
-        Uses SimpleITK Elastix for rigid registration and ITKImpact for deformable registration.
+        Uses SimpleElastix for rigid alignment and standalone elastix or ITKImpact for deformation.
 
         Args:
             ct_image: CT image to register
@@ -241,7 +251,7 @@ class RegistrationEngine:
                 raise RegistrationError(
                     "IMPACT requires a trusted TorchScript model file"
                 )
-            if self.config.impact_python is None:
+            if self.config.impact_python is None and not self.config.elastix_parameters:
                 import itk
 
                 if not hasattr(itk, "ImpactCoarseRegistration"):

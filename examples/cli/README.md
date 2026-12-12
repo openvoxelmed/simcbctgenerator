@@ -10,6 +10,10 @@ bash examples/cli/run_regression.sh
 
 The first script compares scatter correction on identical frames. The second uses supplied pelvic labels without automatic segmentation. The third aligns the planning CT to the measured CBCT with rigid registration. It assumes zero padding for this case. Pass `--impact-model` and optionally `--impact-python` to add deformable alignment.
 
+## Standalone Elastix, air cavities and organ checks
+
+See the [setup and combined example](../../docs/api/pipelines.md#standalone-elastix-and-organ-evaluation) for the standalone Elastix plugin, optional IMPACT-Seg checks and COBRA air copying. The regression script passes these options through to `simcbct register`. Keep separate output folders for different settings.
+
 ## Native IMPACT registration
 
 Rigid alignment uses SimpleElastix. To add deformable alignment, supply a trusted single-output 3D TorchScript model. The [ITKImpact module](https://pypi.org/project/itk-impact/0.2.2/) computes a coarse displacement and refines it with Adam. This is a different optimizer from the former elastix B-spline configuration. The previous container's fallback parameter map used Mattes mutual information.

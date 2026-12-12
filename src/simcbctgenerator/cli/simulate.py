@@ -80,6 +80,42 @@ def main(argv=None):
         default=1.25,
         help="IMPACT fine-stage regularization weight",
     )
+    register.add_argument(
+        "--elastix-parameters",
+        type=Path,
+        help="Use standalone elastix IMPACT with this parameter map",
+    )
+    register.add_argument(
+        "--elastix-bin", type=Path, help="Directory with elastix and transformix"
+    )
+    register.add_argument(
+        "--libtorch-dir", type=Path, help="Plugin runtime library directory"
+    )
+    register.add_argument(
+        "--air-source-hu",
+        type=Path,
+        help="Calibrated CBCT or corrected sCT on the CBCT grid for COBRA cavity blending",
+    )
+    register.add_argument(
+        "--body-mask", type=Path, help="Registered body mask on CBCT grid"
+    )
+    register.add_argument(
+        "--lung-mask", type=Path, help="Exclude lungs from air copying"
+    )
+    register.add_argument(
+        "--impact-seg",
+        nargs="?",
+        const="impact-seg-konfai",
+        help="Evaluate pelvic organ alignment with IMPACT-Seg, optionally specify executable",
+    )
+    register.add_argument(
+        "--ct-labels", type=Path, help="Precomputed IMPACT-Seg map of the registered CT"
+    )
+    register.add_argument(
+        "--cbct-labels",
+        type=Path,
+        help="Precomputed IMPACT-Seg map of the measured CBCT",
+    )
     for command, help_text in [
         ("segment", "Simulate CBCT and resample supplied or generated labels"),
         ("run", "Simulate CT to CBCT"),
@@ -144,14 +180,22 @@ def main(argv=None):
         files = (
             ("simulated_cbct", "label_mask", "resampled_ct", "fov_mask")
             if args.command == "segment"
-            else ("registered_ct", "cbct_image", "fov_mask")
+            else (
+                "registered_ct",
+                "cbct_image",
+                "fov_mask",
+                "virtual_ct",
+                "ct_air",
+                "cbct_air",
+                "air_weight",
+                "ct_labels",
+                "cbct_labels",
+            )
         )
         targets = {(args.output / f"{key}.mha").resolve() for key in files}
-        inputs = (
-            args.input,
-            getattr(args, "labels", None),
-            getattr(args, "cbct", None),
-        )
+        inputs = [
+            p for k, p in vars(args).items() if isinstance(p, Path) and k != "output"
+        ]
         if any(path is not None and path.resolve() in targets for path in inputs):
             parser.error("Choose a different output directory to preserve the inputs")
     if args.command == "dicom":
@@ -198,13 +242,35 @@ def main(argv=None):
 
             from ..registration import RegistrationConfig
 
-            if args.impact_python and not args.impact_model:
-                parser.error("--impact-python requires --impact-model")
+            import json
+
+            if (
+                args.elastix_parameters or args.impact_python
+            ) and not args.impact_model:
+                parser.error("IMPACT registration requires --impact-model")
+            if args.elastix_parameters and (
+                args.impact_python
+                or args.impact_device != "cpu"
+                or args.impact_spacing != 2
+                or args.impact_regularization != 1.25
+            ):
+                parser.error(
+                    "Configure standalone IMPACT settings in the elastix parameter file"
+                )
+            if not args.air_source_hu and (args.body_mask or args.lung_mask):
+                parser.error("Cavity masks require --air-source-hu")
+
+            def read_optional(path):
+                return sitk.ReadImage(str(path)) if path else None
+
             pipeline = RegressionPipeline(
                 use_rigid=args.rigid,
                 use_deformable=args.impact_model is not None,
                 registration_config=RegistrationConfig(
                     model_path=args.impact_model,
+                    elastix_parameters=args.elastix_parameters,
+                    elastix_bin=args.elastix_bin,
+                    libtorch_dir=args.libtorch_dir,
                     impact_python=args.impact_python,
                     device=args.impact_device,
                     spacing_mm=args.impact_spacing,
@@ -217,9 +283,20 @@ def main(argv=None):
                 args.output,
                 sitk.ReadImage(str(args.cbct)),
                 cbct_background=args.cbct_background,
+                air_source_hu=read_optional(args.air_source_hu),
+                body_mask=read_optional(args.body_mask),
+                lung_mask=read_optional(args.lung_mask),
+                impact_seg_executable=args.impact_seg,
+                ct_labels=read_optional(args.ct_labels),
+                cbct_labels=read_optional(args.cbct_labels),
             )
-            for key in ("cbct_image", "registered_ct", "fov_mask"):
-                sitk.WriteImage(results[key], str(args.output / f"{key}.mha"))
+            for key, value in results.items():
+                if isinstance(value, sitk.Image):
+                    sitk.WriteImage(value, str(args.output / f"{key}.mha"))
+            if "organ_metrics" in results:
+                (args.output / "organ_metrics.json").write_text(
+                    json.dumps(results["organ_metrics"], indent=2) + "\n"
+                )
         return
     if args.command != "reconstruct":
         try:
