@@ -1,25 +1,35 @@
-# Patient
+# Load a DICOM planning case
 
-Image-centric patient model used by the simulation backends and pipelines.
+Point the simulator at one directory. The reader scans nested folders without requiring file extensions, scanner-specific names, or an XVI installation.
 
-## Responsibilities
+```bash
+uv run simcbct dicom ./case
+uv run simcbct run ./case cbct.mha --scanner elekta_xvi --protocol pelvis
+```
 
-- `Patient` stores CT/CBCT/masks plus image-space helpers such as resampling and isocenter/origin bookkeeping.
-- Dataset-specific loading is handled by loader adapters in `simcbctgenerator.patient_setup`. Each loader knows how to populate a `Patient` from its input layout:
-    - `XVIPatientLoader` — DICOM `CT_SET`/`DICOM_PLAN` folders, reads CBCT from `IMAGES/*/Reconstruction`, owns the `.his` projection reader (`load_projections`) and `save_real_cbct`.
-    - `SynthRadPatientLoader` — NIfTI `ct.nii.gz`/`masks.nii.gz` and optional `cbct.nii.gz`.
-    - `DummyPatientLoader` — same layout as SynthRAD but resolves paths against a fixed `ct_dir`.
+Discovery lists the CT Series Instance UID and the SOP Instance UIDs of any linked RTSTRUCT and RTPLAN. The reader follows explicit series and image references from the structure set and the structure set reference from the plan. It never uses folder order to choose a plan. With more than one candidate, specify `--series-uid`, `--struct-uid` or `--plan-uid` as needed.
 
-## `from_folder` vs `from_images`
+```python
+from simcbctgenerator import Patient, Simulator, discover_dicom
 
-`Patient` has two constructors:
+cases = discover_dicom("./case")
+patient = Patient.from_dicom(
+    "./case",
+    structures={"lung": "Lungs", "heart": "Heart", "spine": "Vertebrae"},
+    auto_segment=False,
+)
+sim = Simulator(scanner="elekta_xvi", protocol="thorax")
+scan = sim.acquire(patient)
+```
 
-- `Patient(config, path)` / `Patient.from_folder(config, path)` — routes through `get_patient_loader(config)` and reads the patient from disk using the modality-specific loader.
-- `Patient.from_images(ct_image, config, mask_image=..., reference_cbct=...)` — builds a `Patient` directly from in-memory `sitk.Image` objects, skipping the filesystem entirely. Use this when you already have images loaded (for example, challenge submissions or unit tests) and only need the simulation components.
+- The loader supports conventional single-frame CT slices on a regular grid, closed planar RTSTRUCT contours, and RTPLAN with one common beam isocenter. Without a linked plan the CT midpoint is used. DICOM SEG, enhanced CT, dose files and registration objects are outside this loader's scope. Native XVI files retain their separate importer.
+- For multiple matches, pass `series_uid=`, `struct_uid=` or `plan_uid=` to `Patient.from_dicom`. Scanner and simulation settings are selected independently of the DICOM vendor.
+- The optional `structures` mapping translates canonical names to case-insensitive ROI names. The loader also looks for `lung`, `heart`, `spine` and `bowel` by name. Supply `masks={"heart": heart_image}` on the original LPS CT grid to override an RTSTRUCT mask.
+- When motion is enabled, explicit motion masks take priority, followed by patient masks. Automatic segmentation fills missing organs only. Use `--no-auto-segment` or `auto_segment=False` to require supplied motion masks.
 
-When `from_images` is used, TotalSegmentator can generate masks on the fly by setting `use_totalsegmentator=True` on the `PatientConfig`.
 
-::: simcbctgenerator.patient
-    options:
-      show_root_heading: true
-      show_source: false
+## Motion inputs
+
+Pelvis requires bowel. Thorax requires lung, heart and spine. Abdomen uses all four. Pass `motion_surrogate={"lung": lung_mask}` to override a single organ. Explicit motion masks must match the input CT grid. For a loaded patient use the shifted grid of `patient.ct_image`.
+
+For in-memory images use `Patient.from_images(ct)` and populate `patient.mask_dictionary` with named masks. The CT midpoint becomes the origin. Pass a CT directly to the simulator if no patient-specific setup is needed.

@@ -202,7 +202,7 @@ def test_state_and_invalid_config():
         m.photons_per_unit(0.0)
 
 
-def test_generator_writes_uint16_frames_without_metadata(tmp_path):
+def test_generator_streams_uint16_values_without_disk_io(tmp_path):
     from simcbctgenerator.generate_projections import DRRGenerator
     import SimpleITK as sitk
 
@@ -217,27 +217,19 @@ def test_generator_writes_uint16_frames_without_metadata(tmp_path):
         pixel_size=(2.0, 1.5),
         geometry=SimpleNamespace(detector_pixels_w=7, detector_pixels_h=3),
     )
-    g.convert_patient_volume = lambda patient: None
-    g.set_projector = lambda iso: None
-    g.create_projections = lambda angle: torch.full((3, 7), 2.0, dtype=torch.float64)
-    image = g.generate_all_projections(
-        SimpleNamespace(iso_center=np.zeros(3)),
-        return_projections=True,
-        generator=torch.Generator().manual_seed(7),
-    )
+    from simcbctgenerator import Acquisition
+    g.create_projections = lambda angle: torch.full((3,7),2.0,dtype=torch.float64)
+    stack = np.stack([f.numpy() for f,_,_ in g.frames(generator=torch.Generator().manual_seed(7))]).astype(np.uint16)
+    image = Acquisition(g.system_config,stack,np.ones((3,7)),65535,np.empty(0),np.empty(0)).projection_image()
     expected = g.acquisition.detector_values(
         torch.full((3, 7), 2.0, dtype=torch.float64),
         saturation_factor=2.0,
         generator=torch.Generator().manual_seed(7),
     )
     stack = sitk.GetArrayFromImage(image)
-    frame = sitk.GetArrayFromImage(sitk.ReadImage(str(g.output_dir / "0000.mhd")))
-    assert stack.dtype == frame.dtype == np.uint16
-    np.testing.assert_array_equal(frame, stack[0])
-    np.testing.assert_array_equal(frame, expected.numpy())
-    assert sorted(f.name for f in g.output_dir.iterdir()) == [
-        "0000.mhd", "0000.raw", "0001.mhd", "0001.raw"
-    ]
+    assert stack.dtype == np.uint16
+    np.testing.assert_array_equal(stack[0],expected.numpy())
+    assert not list(tmp_path.iterdir())
     assert image.GetSpacing() == (2.0, 1.5, 1.0)
     assert image.GetOrigin() == (-6.0, -1.5, 0.0)
 

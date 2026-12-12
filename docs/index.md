@@ -1,66 +1,24 @@
-# SimCBCTGenerator
+# SimCBCTgenerator
 
-SimCBCTGenerator is a framework for generating simulated CBCT data with a simple user-facing structure: load or prepare a patient, run one of the pipelines, and use the produced images for reconstruction training, segmentation, or regression workflows.
+SimCBCTGenerator uses nanodrr for projection, momo-torch for motion and RTK for FDK reconstruction. The pipelines share a scanner configuration and operate on SimpleITK images.
 
-## Core Idea
+## V2 alpha
 
-The central simulation path is:
-
-```text
-Planning CT -> Motion model -> Projection generation -> CBCT reconstruction
-```
-
-Everything else in the package exists to make that path easier to use.
-
-## Which Pipeline To Use
-
-### Reconstruction
-
-Use the reconstruction pipeline when your goal is to generate supervised reconstruction training data from a planning CT. This is the path that produces simulated projections together with a known reconstruction target.
-
-- API: `ProjectionPipeline`
-- CLI: `simcbct-pipeline-reconstruction`
-
-### Segmentation
-
-Use the segmentation pipeline when you need a simulated CBCT together with organ labels for segmentation model training.
-
-- API: `SegmentationPipeline`
-- CLI: `simcbct-pipeline-segmentation`
-
-### Regression
-
-Use the regression pipeline when you need aligned CT/CBCT image pairs for image-to-image regression tasks.
-
-- API: `RegressionPipeline`
-- CLI: `simcbct-pipeline-regression`
-
-## Framework Structure
-
-- `api`: user-facing Python pipeline classes
-- `cli`: pipeline logic and terminal entry points for each workflow
-- `patient_setup`: patient and loader setup before simulation
-- `simulation`: the standard and phantom simulation backends
-
-## Fast Start
-
-Install:
+To reconstruct a CT with one scanner preset, run the following after installation.
 
 ```bash
-uv sync
+uv run simcbct run ct.nii.gz cbct.mha --scanner elekta_xvi
 ```
 
-Run the main examples:
+Choose `elekta_xvi` (default) or `varian_obi`. Both use the existing vendor geometry, beam parameters and RTK reconstruction filters. These research presets have not been independently validated against clinical protocols.
 
-```bash
-uv run python examples/api_pipeline_example.py
-uv sync --extra segmentation
-uv run python examples/api_segmentation_example.py
-uv run python examples/api_regression_example.py
-```
+| Quality | Primary | Scatter |
+| --- | --- | --- |
+| `fast` | Monochromatic | One flat estimate per view |
+| `balanced` (default) | Polychromatic | 4,096 QMC paths per 8 views |
+| `reference` | Polychromatic | 16,384 QMC paths every view |
 
-Continue with:
+Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default reconstruction applies scatter subtraction when scatter was simulated and water beam-hardening correction for polychromatic projections. Scatter subtraction uses a blurred, scaled version of the simulated scatter. It does not estimate scatter independently from measured data.
 
-- [Getting Started](getting-started.md)
-- [Examples](examples.md)
-- [Pipelines](api/pipelines.md)
+
+Start with [installation](getting-started.md), then choose a [pipeline](api/pipelines.md) or [compare corrections on one scan](examples.md).

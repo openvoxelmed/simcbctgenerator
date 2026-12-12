@@ -1,82 +1,51 @@
-# Examples
+# CLI examples
 
-These are the main user-facing examples. They map directly to the three framework pipelines.
-
-## Reconstruction
-
-File: `examples/api_pipeline_example.py`
-
-Run:
+Run from the repository root. Each script creates a small synthetic case in `output/demo` and overwrites its own demo outputs. Reconstruction and segmentation require CUDA. The regression script uses a CPU phantom and an already aligned pair.
 
 ```bash
-uv run python examples/api_pipeline_example.py
-```
-
-Use this when you want supervised reconstruction training data from the standard motion/projection/reconstruction path.
-
-Typical output:
-
-- `examples/output/api_pipeline/cbct_simulated.mha`
-- `examples/output/api_pipeline/projections_simulated.mha`
-- `examples/output/api_pipeline/motion_config.json`
-
-## Segmentation
-
-File: `examples/api_segmentation_example.py`
-
-Run:
-
-```bash
-uv sync --extra segmentation
-uv run python examples/api_segmentation_example.py
-```
-
-Use this when you want a simulated CBCT plus label images for segmentation model training.
-
-Typical output:
-
-- `examples/output/api_segmentation/cbct_simulated.mha`
-- `examples/output/api_segmentation/label_mask.mha`
-- `examples/output/api_segmentation/imagesTr/`
-- `examples/output/api_segmentation/labelsTr/`
-
-## Regression
-
-File: `examples/api_regression_example.py`
-
-Run:
-
-```bash
-uv run python examples/api_regression_example.py
-```
-
-Use this when you want aligned CT/CBCT pairs for regression workflows. The example generates a simulated CBCT first and then registers CT to CBCT.
-
-Typical output:
-
-- `examples/output/api_regression/cbct.mha`
-- `examples/output/api_regression/ct_registered.mha`
-- `examples/output/api_regression/fov_mask.mha`
-- `examples/output/api_regression/imagesTr/`
-- `examples/output/api_regression/labelsTr/`
-
-## CLI Examples
-
-Shell-script equivalents of the three API examples live under `examples/cli/`.
-
-```bash
-uv run python examples/cli/download_data.py
 bash examples/cli/run_reconstruction.sh
 bash examples/cli/run_segmentation.sh
 bash examples/cli/run_regression.sh
 ```
 
-See `examples/cli/README.md` for details. Each script activates the uv venv
-and invokes one of the `simcbct-pipeline-*` commands against the dummy patient.
+To run the individual commands after generating the inputs, use
 
-## Notes
+```bash
+uv run python examples/synthetic.py
+d=output/demo
+uv run simcbct run "$d/ct.mha" "$d/cbct.mha" --protocol "$d/scan.yaml"
+uv run simcbct segment "$d/ct.mha" output/segmentation --organs left right --labels "$d/labels.mha" --no-auto-segment --protocol "$d/scan.yaml"
+uv run simcbct phantom "$d/ct.mha" "$d/phantom.mha" "$d/texture.mha" --native-grid
+uv run simcbct register "$d/ct.mha" "$d/texture.mha" output/regression --no-rigid
+```
 
-- The reconstruction and regression examples usually require the standard simulation stack to be available.
-- The segmentation example additionally requires the segmentation extras.
-- The regression example additionally requires Elastix and a running Docker daemon with the Impact registration container — see [Getting Started](getting-started.md).
-- The examples are the preferred starting point if you want to call the framework from Python.
+Use `simcbct register` with rigid registration enabled for unaligned pairs. It writes `registered_ct.mha`, `cbct_image.mha` and `fov_mask.mha`. Use `simcbct COMMAND --help` for the available options.
+
+## Compare corrections on identical frames
+
+```bash
+uv run simcbct acquire output/demo/ct.mha scan.npz --scanner varian_obi --quality balanced --seed 7
+uv run simcbct reconstruct scan.npz corrected.mha
+uv run simcbct reconstruct scan.npz no_scatter_correction.mha --no-scatter-correction
+uv run simcbct reconstruct scan.npz uncorrected.mha --no-scatter-correction --no-beam-hardening-correction
+```
+
+The Python API keeps projections in memory. Only `save` writes an acquisition.
+
+```python
+import SimpleITK as sitk
+from simcbctgenerator import Acquisition, Simulator
+
+sim = Simulator(scanner="elekta_xvi", quality="balanced")
+scan = sim.acquire(ct=sitk.ReadImage("output/demo/ct.mha"), seed=7)
+corrected = sim.reconstruct(scan)
+uncorrected = sim.reconstruct(
+    scan, scatter_correction=False, beam_hardening_correction=False
+)
+scan.save("scan.npz")
+replayed = Acquisition.load("scan.npz").reconstruct()
+```
+
+- Supply a scalar 3D CT in HU or a loaded patient. V2 uses the patient isocenter when available, otherwise the CT midpoint, and returns images in isocenter-relative LPS coordinates. Resample oblique inputs before use.
+- Use `motion=MotionConfig(...)` and `motion_surrogate=...` for aligned masks, or pass `--motion motion.json` with a serialized MotionConfig. Automatic mask generation requires the segmentation extra. The acquisition seed controls Poisson noise. Set the motion seed separately for timing jitter.
+- `scan.frames` holds uncorrected, flood-normalized uint16 detector values in view, row, column order. Archives also include the resolved system configuration, incident counts, scatter data, water correction coefficients and motion settings. Portable archives require fixed geometry. A 360-view 1024² stack alone takes 720 MiB. Allow additional memory for scatter, float projections and reconstruction.

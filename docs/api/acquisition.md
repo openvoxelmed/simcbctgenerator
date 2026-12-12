@@ -23,32 +23,18 @@ double-sigmoid profile. `BeamProfile.legacy()` preserves the simulator's inclusi
 edge-to-edge detector coordinates and lateral offset; `BeamProfile.from_system_config()`
 builds it from a `CBCTSystemConfig`.
 
-This is the simulator's empirical scatter heuristic, not Monte Carlo scatter
-transport. Its threshold and percentile are piecewise differentiable; crossing
-selection/order boundaries is not smooth. This module does not add spatially
-varying spectral bowtie hardening. Existing polychromatic projection remains
-upstream and supplies effective line integrals.
+The formula above describes flat scatter in the fast preset. Balanced and reference use quasi-Monte Carlo (QMC) scatter maps. The balanced preset reuses a map across a block of views. This approximation can matter for moving anatomy. Polychromatic projection computes spectral attenuation upstream.
 
-## Detector values
+## Detector values and reconstruction
 
-Open beam reads `saturation_factor * 65535`, so every ray transmitting more than
-`1 / saturation_factor` is pinned at the uint16 ceiling, as on a real detector.
-RTK's `ProjectionsReader` converts uint16 frames with its default `I0 = 65535`:
+`Simulator.acquire` stores flood-normalized uint16 values in memory. In flood mode the open beam is `saturation_factor * 65535` before clipping. Raw mode clips before flat-field normalization. `scan.line_integrals()` optionally subtracts a scaled, blurred estimate of simulated scatter and applies water correction. It uses the calibrated open beam in the logarithm.
 
-```
-line_integrals = -log(max(values, 1) / 65535)       # line_integrals_from_uint16()
+```python
+raw = scan.line_integrals(scatter_correction=False, beam_hardening_correction=False)
+corrected = scan.line_integrals()
 ```
 
-`DRRGenerator.generate_all_projections` writes one uint16 `NNNN.mhd` per view,
-which the reconstruction reads directly, and returns the same frames as a uint16
-stack. No metadata files are written; everything needed to convert values back
-to photons follows from the system configuration.
-
-`from_uint16(values, photons_per_unit)` returns counts and a validity mask.
-Zero is photon-starved and 65535 is censored: the true intensity is at or above
-the ceiling. Censored values are kept as lower bounds, not zeroed; zeroing them
-puts a step at every air/object boundary that the ramp filter rings on. For real
-frames, use `photons_per_unit=1` with the flood-field I0.
+Raw line integrals are `-log(max(frame, 1) / scan.open_beam)`. Clipping loses information. Scatter subtraction requires simulated scatter, and water correction requires polychromatic projections. RTK consumes float line integrals directly. Keep the NPZ for replay because a detector image alone lacks calibration and scatter maps.
 
 ## Differentiability
 

@@ -145,8 +145,10 @@ def test_drr_generator_reuses_one_qmc_map_per_block(tmp_path):
               .with_physics(no_noise=True, scatter_model="qmc", scatter_view_step=3, scatter_photons=1024, scatter_orders=2))
     frames = {}
     for model in ("flat", "qmc"):
-        generator = DRRGenerator(output_dir=tmp_path / model, system_config=config.with_physics(scatter_model=model))
-        frames[model] = sitk.GetArrayFromImage(generator.generate_all_projections(patient, return_projections=True, save_individual=False))
+        generator = DRRGenerator(system_config=config.with_physics(scatter_model=model))
+        generator.convert_patient_volume(patient)
+        generator.set_projector()
+        frames[model] = torch.stack([f for f,_,_ in generator.frames()]).cpu().numpy()
     maps = [generator.scatter_map(i) for i in range(6)]
     assert maps[0] is maps[2] and maps[3] is maps[5] and maps[0] is not maps[3]
     assert maps[0].min() > 0 and not torch.equal(maps[0], maps[3])

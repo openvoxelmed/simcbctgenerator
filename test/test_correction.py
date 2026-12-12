@@ -131,11 +131,9 @@ def cylinder_patient(n=48, spacing=4.0):
     return type("Patient", (), dict(ct_image=image, ct_array=sitk.GetArrayFromImage(image), iso_center=np.zeros(3)))
 
 
-def frames(tmp_path, config, seed=3, **kwargs):
-    generator = DRRGenerator(output_dir=tmp_path, system_config=config)
-    image = generator.generate_all_projections(cylinder_patient(), return_projections=True, save_individual=False,
-                                               generator=torch.Generator("cuda").manual_seed(seed), **kwargs)
-    return generator, sitk.GetArrayFromImage(image)
+def acquire(config):
+    from simcbctgenerator import Simulator
+    return Simulator(config=config).acquire(cylinder_patient().ct_image,seed=3)
 
 
 def config(**physics):
@@ -147,7 +145,11 @@ def config(**physics):
 @cuda
 @pytest.mark.parametrize("physics", [{}, dict(polychromatic=True, T1=-200.0, T2=400.0)])
 def test_options_off_leave_the_frames_unchanged(tmp_path, physics):
-    generator, stored = frames(tmp_path, config(**physics))
+    cfg = config(**physics)
+    stored = acquire(cfg).frames
+    generator = DRRGenerator(cfg)
+    generator.convert_patient_volume(cylinder_patient())
+    generator.set_projector()
     # Frames as written before the corrections existed: noise and scatter only.
     rng = torch.Generator("cuda").manual_seed(3)
     expected = []
@@ -161,9 +163,10 @@ def test_options_off_leave_the_frames_unchanged(tmp_path, physics):
 @cuda
 def test_options_on_raise_the_corrected_signal(tmp_path):
     poly = dict(polychromatic=True, T1=-200.0, T2=400.0, no_noise=True)
-    _, plain = frames(tmp_path / "plain", config(**poly))
-    _, scatter = frames(tmp_path / "scatter", config(**poly, scatter_correction=True))
-    _, both = frames(tmp_path / "both", config(**poly, scatter_correction=True, water_correction=True))
+    scan = acquire(config(**poly))
+    plain = scan.frames
+    scatter = scan.open_beam * np.exp(-scan.line_integrals(scatter_correction=True,beam_hardening_correction=False))
+    both = scan.open_beam * np.exp(-scan.line_integrals(scatter_correction=True,beam_hardening_correction=True))
     shadow = plain < 0.5 * UINT16_CEILING
     # Less signal after scatter subtraction, still positive; the water correction then changes it.
     assert (scatter[shadow] < plain[shadow]).mean() > 0.95 and scatter[shadow].min() > 0
@@ -171,7 +174,8 @@ def test_options_on_raise_the_corrected_signal(tmp_path):
 
 
 @cuda
-def test_water_correction_is_ignored_for_monochromatic_projection(tmp_path, caplog):
-    _, plain = frames(tmp_path / "plain", config(no_noise=True))
-    _, water = frames(tmp_path / "water", config(no_noise=True, water_correction=True))
-    assert np.array_equal(plain, water) and "water_correction" in caplog.text
+def test_water_correction_is_ignored_for_monochromatic_projection():
+    scan = acquire(config(no_noise=True, water_correction=True))
+    np.testing.assert_array_equal(scan.line_integrals(),scan.line_integrals(beam_hardening_correction=False))
+    with pytest.raises(ValueError,match="polychromatic"):
+        scan.line_integrals(beam_hardening_correction=True)

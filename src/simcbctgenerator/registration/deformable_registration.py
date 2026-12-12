@@ -26,6 +26,7 @@ from __future__ import annotations
 import SimpleITK as sitk
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Optional, Tuple, List
 import logging
@@ -279,18 +280,13 @@ class RegistrationEngine:
         parameter_map = self.get_rigid_parameter_map()
         elastix.SetParameterMap(parameter_map)
 
-        # Disable logging to console
-        elastix.LogToConsoleOn()
-
-        # Execute registration
-        logger.info("Executing rigid elastix registration...")
-        elastix.Execute()
-
-        # Get result image
-        result_image = elastix.GetResultImage()
-
-        # Get transform parameter maps
-        transform_parameter_maps = elastix.GetTransformParameterMap()
+        # Elastix writes intermediate images and transforms even for in-memory inputs.
+        elastix.LogToConsoleOff()
+        with TemporaryDirectory(prefix="simcbct-rigid-") as workdir:
+            elastix.SetOutputDirectory(workdir)
+            elastix.Execute()
+            result_image = elastix.GetResultImage()
+            transform_parameter_maps = elastix.GetTransformParameterMap()
 
         logger.info("Rigid registration completed successfully")
 

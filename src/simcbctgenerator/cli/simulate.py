@@ -36,7 +36,29 @@ def main(argv=None):
     inspect.add_argument(
         "--yaml", action="store_true", help="Print reusable YAML instead of JSON"
     )
+    phantom = commands.add_parser("phantom", help="Apply a measured phantom to a CT")
+    phantom.add_argument("input", type=Path)
+    phantom.add_argument("measurement", type=Path)
+    phantom.add_argument("output", type=Path)
+    phantom.add_argument(
+        "--native-grid",
+        action="store_true",
+        help="Keep the measurement size and spacing",
+    )
+    register = commands.add_parser(
+        "register", help="Align an existing CT and CBCT pair"
+    )
+    register.add_argument("input", type=Path)
+    register.add_argument("cbct", type=Path)
+    register.add_argument("output", type=Path, help="Directory for aligned images")
+    register.add_argument(
+        "--rigid", action=argparse.BooleanOptionalAction, default=True
+    )
+    register.add_argument(
+        "--deformable", action="store_true", help="Enable Docker registration"
+    )
     for command, help_text in [
+        ("segment", "Simulate CBCT and resample supplied or generated labels"),
         ("run", "Simulate CT to CBCT"),
         ("acquire", "Save uncorrected detector frames for replay"),
         ("reconstruct", "Reconstruct a saved acquisition"),
@@ -54,10 +76,22 @@ def main(argv=None):
         sub.add_argument(
             "output",
             type=Path,
-            help="Acquisition NPZ"
+            help="Directory for CBCT, CT and labels"
+            if command == "segment"
+            else "Acquisition NPZ"
             if command == "acquire"
             else "CBCT image (.mha or .nii.gz)",
         )
+        if command == "segment":
+            sub.add_argument(
+                "--organs",
+                nargs="+",
+                required=True,
+                help="Names in label order starting at 1",
+            )
+            sub.add_argument(
+                "--labels", type=Path, help="Multi-label image on the CT grid"
+            )
         if command != "reconstruct":
             for kind in ("series", "struct", "plan"):
                 sub.add_argument(
@@ -67,7 +101,7 @@ def main(argv=None):
                 "--auto-segment",
                 action=argparse.BooleanOptionalAction,
                 default=True,
-                help="Generate missing motion masks only",
+                help="Generate missing masks only",
             )
             sub.add_argument("--seed", type=int, help="Poisson noise seed")
             sub.add_argument(
@@ -83,6 +117,20 @@ def main(argv=None):
                     help="Override the saved correction setting",
                 )
     args = parser.parse_args(argv)
+    if args.command in ("segment", "register"):
+        files = (
+            ("simulated_cbct", "label_mask", "resampled_ct", "fov_mask")
+            if args.command == "segment"
+            else ("registered_ct", "cbct_image", "fov_mask")
+        )
+        targets = {(args.output / f"{key}.mha").resolve() for key in files}
+        inputs = (
+            args.input,
+            getattr(args, "labels", None),
+            getattr(args, "cbct", None),
+        )
+        if any(path is not None and path.resolve() in targets for path in inputs):
+            parser.error("Choose a different output directory to preserve the inputs")
     if args.command == "dicom":
         from ..patient_setup.dicom import discover_dicom
 
@@ -103,6 +151,39 @@ def main(argv=None):
     if args.command == "protocols":
         for scanner in SCANNERS:
             print(scanner, *list_protocols(scanner), sep="  ")
+        return
+    if args.command in ("phantom", "register"):
+        import SimpleITK as sitk
+
+        if args.command == "phantom":
+            from .. import PhantomPipeline, PhantomConfig
+
+            if args.output.resolve() in (
+                args.input.resolve(),
+                args.measurement.resolve(),
+            ):
+                parser.error("Choose a different output path to preserve the inputs")
+            pipeline = PhantomPipeline(
+                PhantomConfig(phantom_path=str(args.measurement)),
+                native_grid=args.native_grid,
+            )
+            image = pipeline.run(sitk.ReadImage(str(args.input)))
+            args.output.parent.mkdir(exist_ok=True, parents=True)
+            sitk.WriteImage(image, str(args.output))
+        else:
+            from .. import RegressionPipeline
+
+            pipeline = RegressionPipeline(
+                use_rigid=args.rigid, use_deformable=args.deformable
+            )
+            args.output.mkdir(exist_ok=True, parents=True)
+            results = pipeline.run(
+                sitk.ReadImage(str(args.input)),
+                args.output,
+                sitk.ReadImage(str(args.cbct)),
+            )
+            for key in ("cbct_image", "registered_ct", "fov_mask"):
+                sitk.WriteImage(results[key], str(args.output / f"{key}.mha"))
         return
     if args.command != "reconstruct":
         try:
@@ -135,7 +216,7 @@ def main(argv=None):
         scan = Acquisition.load(args.input)
     else:
         sim = Simulator(config=config)
-        if args.command == "run":
+        if args.command in ("run", "segment"):
             scatter = (
                 args.scatter
                 if args.scatter is not None
@@ -163,6 +244,10 @@ def main(argv=None):
                     series_uid=args.series_uid,
                     struct_uid=args.struct_uid,
                     plan_uid=args.plan_uid,
+                    structures={name: name for name in args.organs}
+                    if args.command == "segment"
+                    else None,
+                    auto_segment=args.auto_segment,
                 )
             except ValueError as exc:
                 parser.error(str(exc))
@@ -170,14 +255,34 @@ def main(argv=None):
             if args.series_uid or args.struct_uid or args.plan_uid:
                 parser.error("DICOM selection requires a directory")
             ct = sitk.ReadImage(str(args.input))
-        scan = sim.acquire(
-            ct,
-            auto_segment=args.auto_segment,
+        options = dict(
             motion=motion,
             seed=args.seed,
             scatter=args.scatter,
             noise=args.noise,
         )
+        if args.command == "segment":
+            from .. import SegmentationPipeline
+
+            pipeline = SegmentationPipeline(
+                args.organs, simulator=sim, use_totalsegmentator=args.auto_segment
+            )
+            source = {"patient": ct} if args.input.is_dir() else {"ct_image": ct}
+            try:
+                pipeline.run(
+                    **source,
+                    **options,
+                    output_dir=args.output,
+                    mask_image=sitk.ReadImage(str(args.labels))
+                    if args.labels
+                    else None,
+                    scatter_correction=args.scatter_correction,
+                    beam_hardening_correction=args.beam_hardening_correction,
+                )
+            except ValueError as exc:
+                parser.error(str(exc))
+            return
+        scan = sim.acquire(ct, auto_segment=args.auto_segment, **options)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     if args.command == "acquire":
         scan.save(args.output)

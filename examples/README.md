@@ -1,13 +1,23 @@
 # Examples
 
-The examples cover the main framework workflows and differentiable motion.
+Run these scripts from the repository root with `uv run python examples/<script>`. The five pipeline examples generate their own inputs and write under `output/`. The small 24-view setup tests execution and geometry. Use a scanner protocol for full acquisitions.
+
+| Script | Result |
+| --- | --- |
+| `quickstart_example.py` | Synthetic inputs, YAML and CBCT |
+| `api_pipeline_example.py` | Replayable acquisition, detector stack and paired scatter corrections |
+| `api_segmentation_example.py` | Supplied labels on the reconstructed grid |
+| `multi_organ_segmentation.py` | CPU phantom with named masks and custom IDs |
+| `api_regression_example.py` | Simulated CBCT paired with a resampled CT |
+
+See the [CLI examples](cli/README.md) for shell commands. The separate fitting examples below require your own inputs.
 
 ## Differentiable thorax motion
 
 Run:
 
 ```bash
-uv run python examples/api_differentiable_motion_example.py
+uv run python examples/api_differentiable_motion_example.py --ct ct.mha --labels mask.mha
 ```
 
 Uses the real CT and organ labels in `test/test_data/thorax/ct.mha` and
@@ -60,58 +70,6 @@ Projections are rendered with [nanodrr](https://github.com/eigenvivek/nanodrr)
 camera pose. `ProjectionFitter` fits camera poses or a dense motion field to
 supplied projections; see the pipeline and animation examples below and the
 [projector guide](../docs/api/differentiable-projector.md).
-
-## Reconstruction
-
-Run:
-
-```bash
-uv run python examples/api_pipeline_example.py
-```
-
-Use this when you want supervised reconstruction training data from the standard motion and projection pipeline.
-
-Output:
-
-- `examples/output/api_pipeline/cbct_simulated.mha`
-- `examples/output/api_pipeline/projections_simulated.mha`
-- `examples/output/api_pipeline/motion_config.json`
-
-## Segmentation
-
-Run:
-
-```bash
-uv sync --extra segmentation
-uv run python examples/api_segmentation_example.py
-```
-
-Use this when you want a simulated CBCT together with organ labels for segmentation training.
-
-Output:
-
-- `examples/output/api_segmentation/cbct_simulated.mha`
-- `examples/output/api_segmentation/label_mask.mha`
-- `examples/output/api_segmentation/imagesTr/`
-- `examples/output/api_segmentation/labelsTr/`
-
-## Regression
-
-Run:
-
-```bash
-uv run python examples/api_regression_example.py
-```
-
-Use this when you want aligned CT/CBCT pairs for regression workflows.
-
-Output:
-
-- `examples/output/api_regression/cbct.mha`
-- `examples/output/api_regression/ct_registered.mha`
-- `examples/output/api_regression/fov_mask.mha`
-- `examples/output/api_regression/imagesTr/`
-- `examples/output/api_regression/labelsTr/`
 
 ### Camera and dense motion fitting pipeline
 

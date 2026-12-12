@@ -89,11 +89,13 @@ class Patient:
     def from_images(
         cls,
         ct_image: sitk.Image,
-        config: PatientConfig,
+        config: PatientConfig | None = None,
         mask_image: sitk.Image | None = None,
         reference_cbct: sitk.Image | None = None,
         patient_id: str = "challenge_patient",
     ):
+        if config is None:
+            config = PatientConfig(plan_dir=".",ct_dir=".",cbct_dir=".",export_structures=[],priority=[],image_modality="synrad")
         patient = cls._create_empty(config=config, path=Path(""), allow_multi_plan=False, patient_id=patient_id)
 
         ct_image = sitk.Image(ct_image)

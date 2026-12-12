@@ -1,6 +1,6 @@
 # SimCBCTgenerator
 
-SimCBCTgenerator is a framework for generating simulated CBCT data around one main path: motion model -> projection generation -> reconstruction. It exposes that core through simple user-facing pipelines for reconstruction training, segmentation, and regression workflows.
+SimCBCTGenerator uses nanodrr for projection, momo-torch for motion and RTK for FDK reconstruction. The pipelines share a scanner configuration and operate on SimpleITK images.
 
 ## V2 alpha
 
@@ -19,6 +19,18 @@ Choose `elekta_xvi` (default) or `varian_obi`. Both use the existing vendor geom
 | `reference` | Polychromatic | 16,384 QMC paths every view |
 
 Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default reconstruction applies scatter subtraction when scatter was simulated and water beam-hardening correction for polychromatic projections. Scatter subtraction uses a blurred, scaled version of the simulated scatter. It does not estimate scatter independently from measured data.
+
+## Installation
+
+Use Linux, Python 3.13, uv and a sibling checkout of `momo-torch` at `../momo-torch`. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA. The phantom example runs on CPU.
+
+```bash
+uv sync --locked
+uv run simcbct --help
+uv run python examples/quickstart_example.py
+```
+
+The example writes a synthetic CT, labels, phantom, YAML and reconstruction under `output/demo/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
 
 ### Load a DICOM planning case
 
@@ -40,7 +52,7 @@ patient = Patient.from_dicom(
     structures={"lung": "Lungs", "heart": "Heart", "spine": "Vertebrae"},
     auto_segment=False,
 )
-sim = Simulator(scanner="varian_obi", protocol="pelvis")
+sim = Simulator(scanner="elekta_xvi", protocol="thorax")
 scan = sim.acquire(patient)
 ```
 
@@ -91,8 +103,8 @@ reconstruction:
 - Scanner settings come from [scanners](src/simcbctgenerator/configs/scanners). [Protocols](src/simcbctgenerator/configs/protocols) set exposure, geometry and reconstruction, and [quality presets](src/simcbctgenerator/configs/simulation) control sampling. The Elekta abdomen and thorax protocols share the same scanner settings. Motion is supplied separately.
 - Explicit protocol fields override implicit quality defaults. An explicit CLI or API quality overrides the corresponding simulation settings. Direct exposure and offset overrides apply last. A conflicting scanner is rejected.
 - Use lowercase keys, numeric values without quotes, and `true` or `false`. Unknown and duplicate keys, anchors, unsupported schema versions and invalid dimensions fail before acquisition. Distances are in mm, angles in degrees and `mas` is mAs per view. Changing kV with `--kv` clears the previous calibrated photon flux.
-- Every CLI output and Python `scan.save(path)` gets a reusable `<output>.simulation.yaml` file with the resolved system settings. In memory, use `sim.config.to_yaml()` or `CBCTSystemConfig.from_yaml(path)`. Keep the NPZ for identical noisy frames, seeds and motion metadata. An exported protocol alone does not capture those frames or motion.
-- The V2 simulator accepts old system INIs and legacy preset names. Existing patient loading, phantom and registration workflows retain their application INIs. Patient-specific metadata YAML remains a separate input.
+- Each run, acquire or reconstruct output and Python `scan.save(path)` gets a reusable `<output>.simulation.yaml` file with the resolved system settings. In memory, use `sim.config.to_yaml()` or `CBCTSystemConfig.from_yaml(path)`. Keep the NPZ for identical noisy frames, seeds and motion metadata. An exported protocol alone does not capture those frames or motion.
+- The V2 simulator accepts old system INIs and legacy preset names. Only the scanner settings are imported. Configure application options directly in Python or on the CLI. Patient-specific metadata YAML remains a separate input.
 
 ### Compare corrections on identical frames
 
@@ -122,151 +134,55 @@ replayed = Acquisition.load("scan.npz").reconstruct()
 - Supply a scalar 3D CT in HU or a loaded patient. V2 uses the patient isocenter when available, otherwise the CT midpoint, and returns images in isocenter-relative LPS coordinates. Resample oblique inputs before use.
 - Use `motion=MotionConfig(...)` and `motion_surrogate=...` for aligned masks, or pass `--motion motion.json` with a serialized MotionConfig. Automatic mask generation requires the segmentation extra. The acquisition seed controls Poisson noise. Set the motion seed separately for timing jitter.
 - `scan.frames` holds uncorrected, flood-normalized uint16 detector values in view, row, column order. Archives also include the resolved system configuration, incident counts, scatter data, water correction coefficients and motion settings. Portable archives require fixed geometry. A 360-view 1024² stack alone takes 720 MiB. Allow additional memory for scatter, float projections and reconstruction.
-- For custom geometry, pass `Simulator(config=system_config)`. Use `scanner_config("varian_obi", "balanced")` as the `system_config` argument of the existing projection, segmentation or regression pipeline. Those workflows retain their file-based reconstruction. V2 replay switches belong to `Acquisition.reconstruct`.
-- For existing custom Varian INI files, add `vendor = varian` under `[PhysicsConfig]`. Filtration no longer selects gantry orientation or reconstruction filters. Polychromatic pipelines now default to the shared 200 and 1500 HU material thresholds. Projection-only calls no longer reconstruct a CBCT.
 
-## What To Use
-
-- `ReconstructionPipeline` generates projections and reconstruction training pairs. The original `ProjectionPipeline` name remains available as an alias.
-- `SegmentationPipeline`: generate a simulated CBCT together with organ labels for segmentation training.
-- `RegressionPipeline`: generate or use a CBCT and align CT/CBCT pairs for regression training.
-
-The application pipelines use the following modules.
-
-- `simcbctgenerator.api` for direct Python use
-- `simcbctgenerator.cli` for terminal workflows
-- `simcbctgenerator.patient_setup` for patient/loading setup behind the scenes
-
-## Requirements
-
-SimCBCTGenerator requires:
-
-- Python 3.13
-- CUDA 12
-- An NVIDIA GPU with at least 8 GB of VRAM
-
-In practice, a high-end graphics card is required for the projection and reconstruction workloads in this package.
-
-## Installation
-
-The editable dependency requires a sibling checkout at `../momo-torch`. From the project root, run
-
-```bash
-uv sync
-```
-
-PyTorch and momo-torch are included. Contrast suppression runs in PyTorch. For native Elekta XVI file import use `uv sync --extra xvi`. Simulating the Elekta scanner from a CT does not require that extra.
-
-For automatic organ segmentation, run
-
-```bash
-uv sync --extra segmentation
-```
-
-## Run The Main Examples
-
-These examples use the bundled helper that downloads the dummy example data on first run.
-
-Reconstruction:
-
-```bash
-uv run python examples/api_pipeline_example.py
-```
-
-Segmentation:
-
-```bash
-uv sync --extra segmentation
-uv run python examples/api_segmentation_example.py
-```
-
-Regression:
-
-```bash
-uv run python examples/api_regression_example.py
-```
-
-## Pipeline Overview
-
-### Reconstruction
-
-Use `ProjectionPipeline` when you want supervised training data for reconstruction models. It is the pipeline for generating projections and the corresponding reconstructed CBCT target from a planning CT under controlled motion and acquisition settings.
+## Application pipelines
 
 ```python
-from simcbctgenerator import CBCTSystemConfig, ProjectionPipeline, Vendor
-
-system_config = CBCTSystemConfig.for_vendor(Vendor.ELEKTA)
-pipeline = ProjectionPipeline(vendor=Vendor.ELEKTA, gpu=True)
-cbct = pipeline.run(
-    ct_image=ct_image,
-    system_config=system_config,
-    output_dir="output/reconstruction",
+import SimpleITK as sitk
+from simcbctgenerator import (
+    ReconstructionPipeline, RegressionPipeline, SegmentationPipeline,
+    PhantomConfig, PhantomPipeline,
 )
+
+ct = sitk.ReadImage("output/demo/ct.mha")
+labels = sitk.ReadImage("output/demo/labels.mha")
+sim = ReconstructionPipeline(protocol="output/demo/scan.yaml")
+scan = sim.acquire(ct, seed=7)
+cbct = scan.reconstruct()
+sitk.WriteImage(scan.projection_image(), "output/demo/detector.mha")
+
+segment = SegmentationPipeline(["left", "right"], simulator=sim, use_totalsegmentator=False)
+dataset = segment.run(ct, mask_image=labels, output_dir="output/segmentation")
+pair = RegressionPipeline(simulator=sim, use_rigid=False).run(ct, "output/pair", seed=7)
+
+phantom = PhantomPipeline(PhantomConfig(phantom_path="output/demo/phantom.mha"), native_grid=True)
+texture = phantom.run(ct)
 ```
 
-### Segmentation
+- **Reconstruction** uses the same class as `Simulator`. Use `run(ct)` for a single CBCT, `acquire(ct)` for replay and `return_result=True` on run or reconstruct for the image and field-of-view mask.
+- **Segmentation** accepts a CT or `patient=patient`. Present label IDs take precedence over patient masks. Missing IDs fall back to patient masks, then optional automatic segmentation. The default label IDs follow organ order from 1. Set `priority=[3, 7]` for explicit IDs. Larger IDs win overlaps. Labels use nearest-neighbor resampling. With motion they describe the reference anatomy. Output includes `label_mask`, `simulated_cbct`, `resampled_ct`, `fov_mask` and CT-space `organ_masks`. A directory saves the first four when available.
+- **Regression** simulates a target when `cbct_image` is omitted. For an existing pair use `RegressionPipeline().run(ct, "output/pair", cbct_image=cbct)` in a common physical frame. Rigid registration is enabled by default. Deformable registration requires Docker and `use_deformable=True`. With both off the CT is resampled to the target grid. The API returns `registered_ct`, `cbct_image`, `fov_mask` and `transform_path`. Set `crop_to_fov=False` to keep the full grid.
+- **Phantom** applies a water-normalized measurement and background noise directly in image space. The measurement must contain values above the configured water threshold. The default grid is 410 × 410 × 66 at 1 × 1 × 4 mm. Use `native_grid=True` to preserve the measurement size and spacing. Pass `simulator=phantom` to segmentation for a CPU workflow. Projection physics and correction switches apply only to the projection method.
 
-Use `SegmentationPipeline` when you want a simulated CBCT and matching organ labels for segmentation model training.
+## Moving to V2
 
-```python
-from simcbctgenerator import CBCTSystemConfig, Vendor
-from simcbctgenerator.api.segmentation import SegmentationPipeline
+| Previous workflow | V2 |
+| --- | --- |
+| Separate pipeline executables | `simcbct run`, `acquire`, `reconstruct`, `segment`, `register`, `phantom` |
+| Router and standard simulator | `Simulator` or its aliases `ReconstructionPipeline` and `ProjectionPipeline` |
+| Per-view MHD folder | `scan.save("scan.npz")` for replay or `scan.projection_image()` for detector export |
+| Application INI | Scanner YAML and explicit pipeline options |
+| Motion imports under simcbctgenerator | Import model code from `momo` |
 
-system_config = CBCTSystemConfig.for_vendor(Vendor.ELEKTA)
-pipeline = SegmentationPipeline(
-    method="standard",
-    vendor=Vendor.ELEKTA,
-    organ_list=["bowel", "bladder", "rectum"],
-    priority=[1, 2, 3],
-)
-results = pipeline.run(
-    ct_image=ct_image,
-    system_config=system_config,
-    output_dir="output/segmentation",
-)
-```
+For measured exposure and panel dimensions use `Simulator.from_metadata("metadata.yaml", scanner="varian_obi", geometry_xml="geometry.xml")`. XML supplies per-view geometry. Keep those files for reproducibility. Use `contrast_mask=` on acquisition to request contrast suppression.
 
-### Regression
+## Examples and verification
 
-Use `RegressionPipeline` when you want aligned CT/CBCT pairs for image-to-image regression workflows.
-
-```python
-from simcbctgenerator import CBCTSystemConfig, Vendor
-from simcbctgenerator.api.regression import RegressionPipeline
-
-system_config = CBCTSystemConfig.for_vendor(Vendor.ELEKTA)
-pipeline = RegressionPipeline(vendor=Vendor.ELEKTA, gpu=True)
-results = pipeline.run(
-    ct_image=ct_image,
-    simulate_cbct=True,
-    system_config=system_config,
-    output_dir="output/regression",
-)
-```
-
-## CLI Entry Points
-
-The same workflows are available from the terminal:
+See the [examples](examples/README.md), [CLI recipes](examples/cli/README.md) and [test guide](test/README.md).
 
 ```bash
-simcbct-pipeline-reconstruction --help
-simcbct-pipeline-segmentation --help
-simcbct-pipeline-regression --help
-```
-
-## Documentation
-
-Install docs dependencies and build locally:
-
-```bash
-uv sync --group docs
-uv run mkdocs build
-```
-
-Or serve locally:
-
-```bash
-uv run mkdocs serve
+uv run pytest -q test
+uv run --isolated --frozen --only-group docs mkdocs build --strict
 ```
 
 ## Citation

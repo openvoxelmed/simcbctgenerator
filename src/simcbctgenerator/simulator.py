@@ -20,6 +20,12 @@ from .utils.protocols import resolve_config
 
 
 @dataclass
+class SimulationResult:
+    cbct: sitk.Image
+    fov_mask: sitk.Image | None
+
+
+@dataclass
 class Acquisition:
     """Uncorrected uint16 detector frames plus calibration and simulated scatter counts."""
 
@@ -31,6 +37,15 @@ class Acquisition:
     coefficients: np.ndarray
     seed: int | None = None
     motion: MotionConfig | None = None
+
+    def projection_image(self) -> sitk.Image:
+        """Raw detector values on a centred panel, with view index along z."""
+        image = sitk.GetImageFromArray(self.frames)
+        x, y = self.config.pixel_size
+        _, h, w = self.frames.shape
+        image.SetSpacing((x, y, 1.0))
+        image.SetOrigin((-(w - 1) * x / 2, -(h - 1) * y / 2, 0.0))
+        return image
 
     def save(self, path: str | Path):
         """Store a replayable acquisition without Python object pickles."""
@@ -142,7 +157,12 @@ class Acquisition:
         return result
 
     def reconstruct(
-        self, *, scatter_correction=None, beam_hardening_correction=None, gpu=True
+        self,
+        *,
+        scatter_correction=None,
+        beam_hardening_correction=None,
+        gpu=True,
+        return_result=False,
     ):
         from .cbct_reconstruction import SyntheticCBCTReconstruction
 
@@ -151,9 +171,9 @@ class Acquisition:
             beam_hardening_correction=beam_hardening_correction,
             device="cuda" if gpu else "cpu",
         )
-        return SyntheticCBCTReconstruction(self.config, gpu=gpu).reconstruct_array(
-            lines
-        )
+        recon = SyntheticCBCTReconstruction(self.config, gpu=gpu)
+        image = recon.reconstruct_array(lines)
+        return SimulationResult(image, recon.fov_img) if return_result else image
 
 
 class Simulator:
@@ -175,16 +195,53 @@ class Simulator:
             scanner, quality, protocol, config, mas, kv, detector_offset
         )
 
+    @classmethod
+    def from_metadata(cls, metadata_yaml, *, geometry_xml=None, **options):
+        """Overlay measured panel, exposure and volume data on a scanner setup."""
+        from .utils.physics_config import (
+            load_cbct_physics_from_yaml,
+            load_geometry_from_yaml,
+        )
+
+        system_config = cls(**options).config
+        if metadata_yaml is not None:
+            # Measured exposure and panel dimensions override the selected scanner.
+            physics = load_cbct_physics_from_yaml(Path(metadata_yaml))
+            geometry = load_geometry_from_yaml(Path(metadata_yaml))
+            system_config = resolve_config(
+                config=system_config, mas=physics.mAs, kv=physics.kv
+            )
+            system_config = system_config.with_geometry(
+                detector_offset=geometry["detector_offset_x"],
+                detector_size_h=geometry["detector_size_h"],
+                detector_size_w=geometry["detector_size_w"],
+                detector_pixels_h=geometry["detector_pixels_h"],
+                detector_pixels_w=geometry["detector_pixels_w"],
+            ).with_reconstruction_volume(
+                recon_size=geometry["recon_size"],
+                recon_origin=geometry["recon_origin"],
+                recon_spacing=geometry["recon_spacing"],
+            )
+
+        if geometry_xml is not None:
+            system_config = system_config.with_geometry(
+                geometry_xml_path=str(Path(geometry_xml))
+            )
+
+        return cls(config=system_config)
+
     def run(
         self,
         ct: sitk.Image | Patient,
         *,
         scatter_correction=None,
         beam_hardening_correction=None,
+        return_result=False,
         **acquire_options,
-    ) -> sitk.Image:
+    ) -> sitk.Image | SimulationResult:
         """Acquire and reconstruct a single CBCT without saving intermediate files."""
         return self.acquire(ct, **acquire_options).reconstruct(
+            return_result=return_result,
             scatter_correction=scatter_correction,
             beam_hardening_correction=beam_hardening_correction,
         )
@@ -196,6 +253,7 @@ class Simulator:
         *,
         motion: MotionConfig | None = None,
         motion_surrogate=None,
+        contrast_mask=None,
         auto_segment: bool | None = None,
         scatter=None,
         noise=None,
@@ -224,6 +282,10 @@ class Simulator:
                 raise ValueError("Motion masks must share the CT grid")
             return mask
 
+        if contrast_mask is not None:
+            from .preprocessing.contrast import correct_contrast
+
+            ct = correct_contrast(ct, align(contrast_mask))
         if isinstance(motion_surrogate, dict):
             motion_surrogate = {
                 key: align(mask) for key, mask in motion_surrogate.items()
@@ -254,7 +316,7 @@ class Simulator:
         if motion is not None:
             dynamic = FourDCTGenerator(motion)
             dynamic.initialize(patient)
-        drr = DRRGenerator(None, cfg)
+        drr = DRRGenerator(cfg)
         drr.convert_patient_volume(patient)
         drr.set_projector(patient.iso_center, prepare_water=p.polychromatic)
         rng = None if seed is None else torch.Generator(device="cuda").manual_seed(seed)

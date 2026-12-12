@@ -454,21 +454,21 @@ class CBCTSystemConfig(BaseModel):
     @classmethod
     def from_preset(cls, preset_name: str) -> "CBCTSystemConfig":
         """Load a system configuration from a packaged INI preset."""
-        from simcbctgenerator.utils.arg_parser import resolve_config_path
+        from simcbctgenerator.utils.ini import resolve_config_path
 
         return cls.from_ini(resolve_config_path(preset_name))
 
     @staticmethod
     def list_presets() -> list[str]:
         """List available packaged INI preset names."""
-        from simcbctgenerator.utils.arg_parser import discover_config_presets
+        from simcbctgenerator.utils.ini import discover_config_presets
 
         return sorted(discover_config_presets())
 
     @staticmethod
     def preset_path(preset_name: str) -> Path:
         """Resolve a preset name to its packaged INI file path."""
-        from simcbctgenerator.utils.arg_parser import resolve_config_path
+        from simcbctgenerator.utils.ini import resolve_config_path
 
         return resolve_config_path(preset_name)
 

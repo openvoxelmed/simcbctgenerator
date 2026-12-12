@@ -190,11 +190,12 @@ def test_supplied_masks_before_segmentation(tmp_path, monkeypatch):
     heart[5, 5, 1] = 1
     patient = Patient.from_dicom(tmp_path, masks={"heart": heart}, auto_segment=False)
 
-    def fake_cbct(self, **kw):
-        assert kw["patient"].mask_dictionary["heart"][5, 5, 1]
+    def fake_cbct(self, patient, **kw):
+        assert patient.mask_dictionary["heart"][5, 5, 1]
         return SimpleNamespace(cbct=patient.ct_image, fov_mask=None)
 
-    monkeypatch.setattr(SegmentationPipeline, "generate_cbct", fake_cbct)
+    from simcbctgenerator import Simulator
+    monkeypatch.setattr(Simulator, "run", fake_cbct)
     pipe = SegmentationPipeline(organ_list=["heart"], priority=[1])
     out = pipe.run(patient=patient, output_dir=tmp_path)
     assert out["label_mask"][5, 5, 1] == 1

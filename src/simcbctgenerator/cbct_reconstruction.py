@@ -21,8 +21,6 @@
 import itk
 from itk import RTK as rtk
 import SimpleITK as sitk
-from pathlib import Path
-from typing import List, Tuple
 import numpy as np
 import logging
 from simcbctgenerator.utils import log_time
@@ -155,70 +153,6 @@ class SyntheticCBCTReconstruction:
             return sitk.Mask(recon, self.fov_img, -1024)
         return recon
 
-    def read_projections(self, proj_dir:Path)-> Tuple["rtk.Image|rtk.CudaImage", List[float]]:
-        """Read projection files by index.
-
-        Files are named {index:04d}.mhd and sorted numerically.
-        Angles are taken from system_config.effective_angles.
-        """
-        proj_dir = Path(proj_dir)
-        filePaths = list(proj_dir.glob("*.mhd"))
-
-        if len(filePaths) == 0:
-            raise FileNotFoundError(f"No projection files (*.mhd) found in: {proj_dir}")
-
-        # Parse index from filename and sort
-        file_data = []  # List of (file, index)
-        for file in filePaths:
-            try:
-                idx = int(file.stem)
-                file_data.append((file, idx))
-            except ValueError:
-                logger.warning(f"Skipping file with non-numeric name: {file.name}")
-
-        if len(file_data) == 0:
-            raise FileNotFoundError(
-                f"Projection files found in {proj_dir}, but none have numeric stems (expected 0000.mhd, 0001.mhd, ...)"
-            )
-
-        file_data.sort(key=lambda x: x[1])
-        files = [str(item[0].absolute()) for item in file_data]
-
-        # Get angles from config (indexed by file order)
-        angles = self.system_config.effective_angles[:len(file_data)]
-
-        if len(file_data) != len(self.system_config.effective_angles):
-            logger.warning(f"Projection count mismatch: found {len(file_data)} files "
-                          f"but config has {len(self.system_config.effective_angles)} angles")
-
-        projReader = rtk.ProjectionsReader[self.CPUImageType].New()
-        projReader.SetFileNames(files)
-        # I0 is the stored value of the open beam before clipping (saturation_factor * 65535,
-        # times the bowtie's minimum relative transmission with raw clipping).
-        physics = self.system_config.physics
-        open_beam = physics.saturation_factor * UINT16_MAX
-        if physics.saturation_mode == "raw":
-            from simcbctgenerator.acquisition import BeamProfile
-            beam = BeamProfile.from_system_config(self.system_config)().detach()
-            open_beam *= float(beam.min() / beam.max())
-        projReader.SetI0(open_beam)
-        projReader.SetSpacing((self.system_config.pixel_size[0], self.system_config.pixel_size[1], 1))
-        projReader.SetOrigin((-0.5*(self.system_config.detector_pixels_w-1) * self.system_config.pixel_size[0],
-                              -0.5*(self.system_config.detector_pixels_h-1) * self.system_config.pixel_size[1],
-                              0))
-        projReader.Update()
-
-        if self.gpu:
-            projections = self.GPUImageType.New()
-            projections.SetPixelContainer(projReader.GetOutput().GetPixelContainer())
-            projections.CopyInformation(projReader.GetOutput())
-            projections.SetBufferedRegion(projReader.GetOutput().GetBufferedRegion())
-            projections.SetRequestedRegion(projReader.GetOutput().GetRequestedRegion())
-            return (projections, angles)
-
-
-        return (projReader.GetOutput(), angles)
-
     def build_graph(self, gpu=False):
 
         logger.info("Start building graph")
@@ -302,15 +236,6 @@ class SyntheticCBCTReconstruction:
             projections.SetRequestedRegion(image.GetRequestedRegion())
         return self.correct_and_crop(self.itk_to_sitk(self.fdk(projections)))
 
-    def reconstruct(self, proj_dir):
-        proj_reader, angles = self.read_projections(proj_dir)
-        if self.geometry is None:
-            self.construct_geometry(angles)
-        recon = self.fdk(proj_reader)
-        sitk_img = self.itk_to_sitk(recon)
-        sitk_img = self.correct_and_crop(sitk_img)
-        return sitk_img
-
     def itk_to_sitk(self, img):
         sitk_img = sitk.GetImageFromArray(itk.array_from_image(img))
 
@@ -327,10 +252,3 @@ class SyntheticCBCTReconstruction:
         sitk_img_corrected = sitk.DICOMOrient(sitk_img)
 
         return sitk_img_corrected
-
-
-    def save(self, recon, output_path:Path, file_name:str='recon'):
-        if not output_path.exists():
-            output_path.mkdir(exist_ok=True, parents=True)
-
-        sitk.WriteImage(recon, output_path/f'{file_name}_0000.nii.gz')

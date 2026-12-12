@@ -88,13 +88,9 @@ allow-direct-references = true
 [tool.ruff.lint.per-file-ignores]
 "examples/*.py" = ["E402"]
 "examples/cli/*.py" = ["E402"]
-"test/test_scripts/*.py" = ["E402"]
 
 [project.scripts]
 simcbct = "simcbctgenerator.cli.simulate:main"
-simcbct-pipeline-segmentation = "simcbctgenerator.cli.segmentation:pipeline"
-simcbct-pipeline-regression = "simcbctgenerator.cli.regression:pipeline"
-simcbct-pipeline-reconstruction = "simcbctgenerator.cli.reconstruction:pipeline"
 
 
 [build-system]

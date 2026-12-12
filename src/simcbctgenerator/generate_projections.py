@@ -18,52 +18,21 @@
 
 """Module for generating Digitally Reconstructed Radiographs (DRRs) from CT volumes."""
 
-from pathlib import Path
 from simcbctgenerator.projector import CBCT, geo
 from simcbctgenerator.projector.nanodrr import NanoProjector
-import SimpleITK as sitk
 from simcbctgenerator.utils.config import CBCTSystemConfig
-from simcbctgenerator.utils.math import expit
 from simcbctgenerator.utils.physics_config import bowtie_spectrum, photon_flux, generate_spectral_data, spectral_settings
 import numpy as np
 from tqdm import tqdm
 import logging
-from simcbctgenerator.utils import log_time
-from typing import TypeAlias
 import torch
 from simcbctgenerator.acquisition import SharedAcquisition
 from simcbctgenerator.scatter import QMCScatter
-from simcbctgenerator.correction import correct_water, scatter_estimate, subtract_scatter, water_correction_coefficients
+from simcbctgenerator.correction import water_correction_coefficients
 
-FourDCTGenerator: TypeAlias = "FourDCTGenerator"
+
 
 logger = logging.getLogger(__name__)
-
-
-def gaussian(x, amplitude, mean, std_dev):
-    return amplitude * np.exp(-((x - mean) ** 2) / (2 * std_dev ** 2))
-
-
-def double_sigmoid_profile(x, Afloor, edge1, slope1, edge2, slope2):
-    """Normalized double-sigmoid beam profile shape (peak = 1).
-
-    Parameters use the code-x convention: x = linspace(-pw*ps/2, pw*ps/2, pw) + offset.
-
-    Args:
-        x:      detector x-coordinates [mm]
-        Afloor: floor/peak ratio for the left plateau (0-1)
-        edge1:  centre of the left sigmoid [mm]
-        slope1: slope of the left sigmoid [1/mm] (positive → rises left-to-right)
-        edge2:  centre of the right sigmoid [mm]
-        slope2: slope of the right sigmoid [1/mm] (negative → continues rising rightward)
-
-    Returns:
-        Normalized profile array, shape (len(x),), peak value = 1.
-    """
-    rise = expit((x - edge1) * slope1)          # 0 → 1 from left
-    second = 1.0 - expit((x - edge2) * slope2)  # shape of right fall/rise
-    raw = rise * second + Afloor * (1.0 - rise)
-    return raw / raw.max()
 
 
 class DRRGenerator:
@@ -72,13 +41,10 @@ class DRRGenerator:
     scatter: QMCScatter | None = None  # set by set_projector when scatter_model == "qmc"
     water_coefficients: torch.Tensor | None = None  # set by set_projector when water_correction is on
 
-    def __init__(self, output_dir: Path | None, system_config: CBCTSystemConfig):
+    def __init__(self, system_config: CBCTSystemConfig):
         self.system_config = system_config
-        self.output_dir = output_dir
         self.projector: NanoProjector = None
         self.lps_from_ijk: geo.FrameTransform = None
-        if output_dir is not None:
-            self.delete_projections()
         self._define_scatter()
 
         # Spectral data (generated once, reused for all projections): polychromatic
@@ -91,29 +57,6 @@ class DRRGenerator:
             spectral = generate_spectral_data(**spectral_settings(self.system_config))
         self.spectral_data = spectral if physics.polychromatic else None
         self.scatter_spectral = spectral
-
-    def delete_projections(self):
-        logger.info('delete projections...')
-        self.lps_from_ijk = None
-        if self.output_dir.exists():
-            for file in self.output_dir.iterdir():
-                file.unlink()
-
-
-    def save_projections(self, imgs:np.ndarray, outdir:Path, index:int):
-        """Save projection image to disk.
-
-        Args:
-            imgs: Projection image array
-            outdir: Output directory
-            index: Projection index (used as filename)
-        """
-        if not outdir.exists():
-            outdir.mkdir(exist_ok=True, parents=True)
-        sitkimg = sitk.GetImageFromArray(imgs)
-        sitkimg.SetSpacing((self.system_config.pixel_size[0], self.system_config.pixel_size[1]))
-        file_path = Path(f'{outdir}/{index:04d}.mhd')
-        sitk.WriteImage(sitkimg, file_path)
 
     def set_projector(self, iso_center:np.ndarray = np.array([0,0,0]), *, prepare_water=False):
         # Get initial offset (first projection or fixed offset)
@@ -307,84 +250,3 @@ class DRRGenerator:
             scatter_gradient=scatter_gradient, noise_gradient=noise_gradient, scatter=scatter,
             raw_clipping=getattr(physics, "saturation_mode", "flood") == "raw",
         )
-
-    def precorrect(self, frame: torch.Tensor, line_integrals: torch.Tensor, *,
-                   scatter: torch.Tensor | None = None) -> torch.Tensor:
-        """Scatter and water beam-hardening pre-correction of a uint16-valued frame, if configured.
-
-        Applied to the frame before it is written, as the scanner corrects its raw frames
-        before FDK: the reconstruction then reads corrected frames with the same open beam and
-        needs neither the scatter maps nor the spectra. Scatter is corrected first, then water.
-        Pass the same scatter counts used to generate the frame.
-        """
-        physics = self.system_config.physics
-        raw = getattr(physics, "saturation_mode", "flood") == "raw"
-        if getattr(physics, "scatter_correction", False) and not physics.no_scatter:
-            _, _, true = self.acquisition.components(line_integrals, scatter=scatter)
-            estimate = scatter_estimate(true.double(), fraction=physics.scatter_correction_fraction,
-                                        sigma_px=physics.scatter_correction_sigma_mm / self.system_config.pixel_size[0])
-            # Counts -> detector units, as detector_values stores them (open beam at open_beam_value).
-            units = self.acquisition.open_beam_value(physics.saturation_factor, raw_clipping=raw)
-            estimate = estimate * units / self.acquisition.incident().to(estimate)
-            frame = subtract_scatter(frame, estimate, floor=physics.scatter_correction_floor)
-        if self.water_coefficients is not None:
-            frame = correct_water(frame, self.acquisition.open_beam_value(physics.saturation_factor, raw_clipping=raw),
-                                  self.water_coefficients)
-        return frame
-
-    @log_time(logger)
-    def generate_all_projections(
-        self,
-        patient,
-        ct_generator: FourDCTGenerator = None,
-        return_projections: bool = False,
-        save_individual: bool = True,
-        generator: torch.Generator | None = None,
-    ):
-        """Generate projections for all angles with optional motion.
-
-        Args:
-            patient: Patient object or SimpleCTVolume with ct_image, ct_array, and iso_center
-            ct_generator: Optional FourDCTGenerator for dynamic motion. If None, static CT is used.
-            return_projections: If True, return projections as SimpleITK image. If False, save to disk.
-            save_individual: If True, save individual projections to output_dir (for reconstruction)
-            generator: Optional torch.Generator for reproducible Poisson noise
-
-        Returns:
-            SimpleITK uint16 image of detector values if return_projections=True, otherwise None
-        """
-        # Setup patient volume and projector
-        self.convert_patient_volume(patient)
-        self.set_projector(patient.iso_center)
-
-        projs = []
-
-        # Log active ablation flags so output directories are self-documenting
-        if self.system_config.physics.no_scatter:
-            logger.info('Scatter simulation disabled (no_scatter=True)')
-        if self.system_config.physics.no_noise:
-            logger.info('Poisson noise simulation disabled (no_noise=True)')
-
-        for i, (frame, lines, scatter) in enumerate(self.frames(ct_generator, generator)):
-            frame = self.precorrect(frame, lines, scatter=scatter)
-            frame = frame.cpu().numpy().astype(np.uint16)
-
-            # Save or collect projections
-            if save_individual:
-                self.save_projections(frame, self.output_dir, index=i)
-            if return_projections:
-                projs.append(frame)
-
-        # Cleanup motion generator if used
-        if ct_generator is not None:
-            ct_generator.reset()
-
-        # Return as SimpleITK image if requested
-        if return_projections:
-            img = sitk.GetImageFromArray(np.array(projs))
-            img.SetSpacing((*self.system_config.pixel_size, 1.0))
-            img.SetOrigin((-(self.system_config.geometry.detector_pixels_w-1)/2 * self.system_config.pixel_size[0],
-                           -(self.system_config.geometry.detector_pixels_h-1)/2 * self.system_config.pixel_size[1], 0.0))
-            return img
-
-        return None

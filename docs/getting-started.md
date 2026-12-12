@@ -1,93 +1,15 @@
-# Getting Started
+# Getting started
 
-This guide is intentionally short. The package is meant to be used through the three high-level pipelines.
+## Installation
 
-## Install
-
-From the project root:
+Use Linux, Python 3.13, uv and a sibling checkout of `momo-torch` at `../momo-torch`. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA. The phantom example runs on CPU.
 
 ```bash
-uv sync
+uv sync --locked
+uv run simcbct --help
+uv run python examples/quickstart_example.py
 ```
 
-If you want automatic organ segmentation:
+The example writes a synthetic CT, labels, phantom, YAML and reconstruction under `output/demo/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
 
-```bash
-uv sync --extra segmentation
-```
-
-If you want to run the regression pipeline, you additionally need:
-
-- Elastix (for rigid registration) — install the binary separately.
-- Docker with the Impact registration container (for deformable registration).
-
-The optional `registration` extra also installs a SimpleITK-Elastix build, but
-the regression CLI and example shell out to a system Elastix binary.
-
-If you want model-based evaluation metrics:
-
-```bash
-uv sync --extra evaluation
-```
-
-If you want to build the docs:
-
-```bash
-uv sync --group docs
-```
-
-## Run The Example Workflows
-
-The examples download the dummy patient data on first run.
-
-### Reconstruction Example
-
-```bash
-uv run python examples/api_pipeline_example.py
-```
-
-Use this when you want reconstruction training data: simulated projections and a known CBCT target generated from a planning CT with the standard simulation workflow.
-
-### Segmentation Example
-
-```bash
-uv sync --extra segmentation
-uv run python examples/api_segmentation_example.py
-```
-
-Use this when you want a simulated CBCT and matching labels for segmentation training.
-
-### Regression Example
-
-```bash
-uv run python examples/api_regression_example.py
-```
-
-Use this when you want aligned CT/CBCT pairs for regression or synthesis workflows.
-
-## CLI Entry Points
-
-The same workflows are available through the terminal commands:
-
-```bash
-simcbct-pipeline-reconstruction --help
-simcbct-pipeline-segmentation --help
-simcbct-pipeline-regression --help
-```
-
-Runnable shell examples live in `examples/cli/` — see
-`examples/cli/README.md` for a walk-through against the dummy patient.
-
-## Docs
-
-Serve locally:
-
-```bash
-uv run mkdocs serve
-```
-
-Build static docs:
-
-```bash
-uv run mkdocs build
-```
+Inspect available protocols with `uv run simcbct protocols`. Run the [CLI examples](examples.md) with the generated files, or [load a planning case](api/patient.md).

@@ -13,7 +13,7 @@ works on CPU or CUDA. SimpleITK is loaded only when preprocessing image masks.
 For a runnable real-data example, use:
 
 ```bash
-uv run python examples/api_differentiable_motion_example.py
+uv run python examples/api_differentiable_motion_example.py --ct ct.mha --labels mask.mha
 ```
 
 It uses `test/test_data/thorax/ct.mha` and `mask.mha`, prepares direction bases
@@ -21,7 +21,7 @@ with the legacy CUDA propagation code, creates a deformed CT, and fits LR/AP/SI
 amplitudes from image intensities using autograd. It saves the moving CT
 resampled back into reference space, difference images, loss history, and
 known versus fitted amplitudes. See
-[examples](../../examples/README.md#differentiable-thorax-motion) for arguments
+[examples](https://github.com/openvoxelmed/simcbctgenerator/tree/main/examples) for arguments
 and output paths.
 
 ## Conventions

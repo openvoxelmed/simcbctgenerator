@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-cd "$(dirname "$0")/../.."
-source .venv/bin/activate
-
-simcbct-pipeline-segmentation \
-    --config test/test_data/dummy.ini \
-    --patient_path list/dummy_patient.txt \
-    --output_path test_output_cli_segmentation
+set -euo pipefail
+uv run python examples/synthetic.py
+d=output/demo
+uv run simcbct segment "$d/ct.mha" output/segmentation --organs left right --labels "$d/labels.mha" --no-auto-segment --protocol "$d/scan.yaml" --seed 7

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-cd "$(dirname "$0")/../.."
-source .venv/bin/activate
-
-simcbct-pipeline-reconstruction \
-    --patient_dir list/dummy_patient.txt \
-    --output_path test_output_cli_reconstruction \
-    --ct_filename ct.nii.gz \
-    --cbct_filename cbct.nii.gz \
-    --geometry_filename geometry_elekta.xml \
-    --metadata_filename metadata_elekta.yaml
+set -euo pipefail
+uv run python examples/synthetic.py
+d=output/demo
+uv run simcbct acquire "$d/ct.mha" "$d/scan.npz" --protocol "$d/scan.yaml" --seed 7
+uv run simcbct reconstruct "$d/scan.npz" "$d/corrected.mha"
+uv run simcbct reconstruct "$d/scan.npz" "$d/uncorrected.mha" --no-scatter-correction --no-beam-hardening-correction
