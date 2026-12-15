@@ -49,7 +49,11 @@ def main(argv=None):
         "register", help="Align an existing CT and CBCT pair"
     )
     register.add_argument("input", type=Path)
-    register.add_argument("cbct", type=Path)
+    register.add_argument("cbct", type=Path, help="CBCT image or XVI Reconstruction folder with --xvi")
+    register.add_argument(
+        "--xvi", action="store_true",
+        help="Read a native XVI Reconstruction directory and prealign CT using the recorded correction",
+    )
     register.add_argument(
         "--cbct-background",
         type=float,
@@ -304,11 +308,26 @@ def main(argv=None):
                     regularization=args.impact_regularization,
                 ),
             )
+            transform = None
+            if args.xvi:
+                from ..preprocessing.elekta_cbct_exporter import get_sitk_image_from_xvi
+
+                try:
+                    cbct, _, transform = get_sitk_image_from_xvi(
+                        args.cbct, apply_correction=False, return_transform=True
+                    )
+                except (ImportError, ValueError, OSError) as exc:
+                    parser.error(str(exc))
+                if cbct is None:
+                    parser.error("No XVI scan in the supplied Reconstruction directory")
+            else:
+                cbct = sitk.ReadImage(str(args.cbct))
             args.output.mkdir(exist_ok=True, parents=True)
             results = pipeline.run(
                 sitk.ReadImage(str(args.input)),
                 args.output,
-                sitk.ReadImage(str(args.cbct)),
+                cbct,
+                xvi_transform=transform,
                 cbct_background=args.cbct_background,
                 air_source_hu=read_optional(args.air_source_hu),
                 pelvis_sct=args.pelvis_sct,

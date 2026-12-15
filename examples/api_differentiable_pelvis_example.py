@@ -57,8 +57,8 @@ def main():
         print('Segmenting the bowel surrogate on GPU...', flush=True)
         surrogate, _ = OrganMaskGenerator(fast_mode=True, device='gpu').generate_motion_surrogate_mask(ct, 'PELVIS')
     sitk.WriteImage(surrogate, str(output / 'surrogate.mha'), useCompression=True)
-    print('Preparing fixed pelvis geometry with the legacy CUDA pipeline...', flush=True)
-    geometry = preprocess_pelvis_geometry(ct, surrogate)
+    print('Preparing fixed pelvis geometry with MoMo in PyTorch...', flush=True)
+    geometry = preprocess_pelvis_geometry(ct, surrogate, device="cuda")
     known = DifferentiablePelvisMotion(geometry, initial=PelvisMotionInitialValues(
         lr_amplitude_mm=2, ap_amplitude_mm=3, si_amplitude_mm=2,
     )).cuda()

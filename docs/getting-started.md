@@ -2,10 +2,11 @@
 
 ## Installation
 
-Use Linux, Python 3.13, uv and a sibling checkout of `momo-torch` at `../momo-torch`. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA. The phantom example runs on CPU.
+Use Linux, Python 3.13, and uv. The published `momo-torch` package is installed automatically. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA. The phantom example runs on CPU.
 
 ```bash
 uv sync --locked
+uv pip install --reinstall --no-deps simpleitk-simpleelastix==2.5.0.dev49
 uv run simcbct --help
 uv run python examples/quickstart_example.py
 ```

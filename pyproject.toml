@@ -4,7 +4,8 @@ version = "2.0.0a1"
 description = "Framework for generating simulated CBCTs with realistic noise and breathing motion"
 readme = "README.md"
 requires-python = ">=3.13"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Lukas Zimmermann" },
     { name = "Michael Rauter" },
@@ -22,10 +23,9 @@ keywords = [
     "motion modeling",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Healthcare Industry",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
@@ -35,14 +35,16 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.9",
-    "momo-torch",
+    "numpy>=2",
+    "scipy>=1.10",
+    "momo-torch>=0.1.0,<0.2",
     "dicomrttool>=2.2.1",
     "itk-rtk-cuda124>=2.7.0.post1",
-    "pydantic>=2.10.6",
+    "pydantic>=2.10.6,<3",
     "pydicom>=3.0.1",
     "pyyaml>=6.0",
     "rich>=13.9.4",
-    "simpleitk-simpleelastix>=2.5.0.dev49",
+    "simpleitk-simpleelastix==2.5.0.dev49",
     "spekpy>=2.5.3",
     "tqdm>=4.67.1",
     "xraydb>=4.5.0",
@@ -50,10 +52,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+xvi = ["xdrt==0.2.2.dev0"]
 pelvis = ["huggingface-hub>=1.0", "scipy>=1.10"]
-xvi = [
-    "xdrt @ git+https://github.com/LFetty/xdrt.git",
-]
 segmentation = [
     "totalsegmentator>=2.0.0",
     "alphashape>=1.3.1",
@@ -66,7 +66,14 @@ evaluation = [
     "pandas>=2.0.0",
 ]
 all = [
-    "xdrt @ git+https://github.com/LFetty/xdrt.git",
+    "xdrt==0.2.2.dev0",
+    "huggingface-hub>=1.0",
+    "torchvision>=0.15.0",
+    "scipy>=1.10.0",
+    "matplotlib>=3.7.0",
+    "seaborn>=0.12.0",
+    "pandas>=2.0.0",
+    "deepinv>=0.4.2",
     "totalsegmentator>=2.0.0",
     "alphashape>=1.3.1",
 ]
@@ -79,12 +86,10 @@ Homepage = "https://github.com/openvoxelmed/simcbctgenerator"
 Repository = "https://github.com/openvoxelmed/simcbctgenerator"
 Issues = "https://github.com/openvoxelmed/simcbctgenerator/issues"
 Documentation = "https://openvoxelmed.github.io/simcbctgenerator/"
+Changelog = "https://github.com/openvoxelmed/simcbctgenerator/blob/main/CHANGELOG.md"
 
 [tool.uv]
 package = true
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.ruff.lint.per-file-ignores]
 "examples/*.py" = ["E402"]
@@ -95,7 +100,7 @@ simcbct = "simcbctgenerator.cli.simulate:main"
 
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
@@ -113,12 +118,36 @@ docs = [
     "pymdown-extensions>=10.7.0",
 ]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/src/simcbctgenerator/**/*.py",
+    "/src/simcbctgenerator/configs/**/*.yaml",
+    "/src/simcbctgenerator/configs/**/*.yml",
+    "/src/simcbctgenerator/configs/**/*.ini",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/simcbctgenerator"]
+exclude = [
+    "*.raw",
+    "*.nii",
+    "*.nii.gz",
+    "*.mha",
+    "*.mhd",
+    "*.dcm",
+    "*.npz",
+    "*.npy",
+    "*.pt",
+    "*.pth",
+    "*.safetensors",
+]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu128" }
-momo-torch = { path = "../momo-torch", editable = true }
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

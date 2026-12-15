@@ -1,0 +1,179 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-and-smoke:
+    name: Build, check, and verify installed package (Linux CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v8.0.0
+
+      - name: Install headless Linux runtime libs for OpenCV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 cmake g++
+
+      - name: Build sdist and build wheel from sdist
+        run: |
+          uv lock --check
+          uv build --sdist --out-dir dist
+          mkdir -p "$RUNNER_TEMP/sdist-src"
+          tar -xzf dist/simcbctgenerator-*.tar.gz -C "$RUNNER_TEMP/sdist-src" --strip-components=1
+          uv build --wheel --out-dir dist "$RUNNER_TEMP/sdist-src"
+
+      - name: Verify archive contents and distribution metadata
+        run: |
+          python - <<'PY'
+          import glob
+          import tarfile
+          import zipfile
+
+          sdist = glob.glob("dist/simcbctgenerator-*.tar.gz")[0]
+          wheel = glob.glob("dist/simcbctgenerator-*.whl")[0]
+          forbidden_ext = (
+              ".raw", ".nii", ".nii.gz", ".mha", ".mhd", ".dcm",
+              ".pt", ".pth", ".safetensors", ".npz", ".npy",
+          )
+          required_suffixes = (
+              "configs/scanners/elekta_xvi.yaml",
+              "configs/scanners/varian_obi.yaml",
+              "configs/simulation/fast.yaml",
+              "configs/simulation/balanced.yaml",
+              "configs/simulation/reference.yaml",
+              "configs/protocols/elekta_xvi/pelvis.yaml",
+              "configs/protocols/varian_obi/pelvis.yaml",
+              "configs/segmentation_elekta.ini",
+          )
+
+          with tarfile.open(sdist, "r:gz") as tf:
+              sdist_names = [m.name for m in tf.getmembers() if m.isfile()]
+          with zipfile.ZipFile(wheel) as zf:
+              wheel_names = zf.namelist()
+              meta_name = next(n for n in wheel_names if n.endswith(".dist-info/METADATA"))
+              metadata = zf.read(meta_name).decode("utf-8")
+
+          for label, names in (("sdist", sdist_names), ("wheel", wheel_names)):
+              bad = [n for n in names if n.lower().endswith(forbidden_ext)]
+              assert not bad, f"Unexpected data files in {label}: {bad}"
+              for suffix in required_suffixes:
+                  assert any(n.endswith(suffix) for n in names), f"Missing {suffix} in {label}"
+
+          assert not any(
+              any(part in ("test", "examples", "docs") for part in n.split("/")[1:-1])
+              for n in sdist_names
+          ), f"Non-package directory leaked into sdist: {sdist_names}"
+          assert "License-Expression: Apache-2.0" in metadata, "Missing SPDX License-Expression"
+          for line in metadata.splitlines():
+              if line.startswith("Requires-Dist:"):
+                  assert " @ " not in line and "git+" not in line and "file://" not in line, (
+                      f"Direct reference in distribution metadata: {line}"
+                  )
+          print(f"Verified sdist ({len(sdist_names)} files) and wheel ({len(wheel_names)} files)")
+          PY
+
+      - name: Check distributions with Twine strict
+        run: uvx --from twine twine check --strict dist/*
+
+      - name: Install wheel and exercise package outside checkout (CPU)
+        run: |
+          VENV="$RUNNER_TEMP/verify-venv"
+          uv venv --python 3.13 "$VENV"
+          uv pip install --python "$VENV/bin/python" --index https://download.pytorch.org/whl/cpu "torch==2.9.1+cpu" pytest
+          cd "$RUNNER_TEMP"
+          wheel=("$GITHUB_WORKSPACE"/dist/simcbctgenerator-*.whl)
+          uv pip install --python "$VENV/bin/python" "${wheel[0]}[xvi]"
+          uv pip install --python "$VENV/bin/python" --reinstall --no-deps simpleitk-simpleelastix==2.5.0.dev49
+          "$VENV/bin/python" -c 'import SimpleITK as s, xdrt; assert hasattr(s, "ElastixImageFilter")'
+
+          "$VENV/bin/simcbct" --help
+          "$VENV/bin/simcbct" protocols
+          "$VENV/bin/simcbct" config --scanner elekta_xvi --protocol pelvis --mas 0.8 --yaml > "$RUNNER_TEMP/pelvis.yaml"
+
+          VENV_PATH="$VENV" "$VENV/bin/python" - <<'PY'
+          import os
+          from pathlib import Path
+          import numpy as np
+          import SimpleITK as sitk
+          import simcbctgenerator
+          from simcbctgenerator import (
+              Acquisition,
+              CBCTSystemConfig,
+              DRRGenerator,
+              FourDCTGenerator,
+              GeometryConfig,
+              MotionConfig,
+              Patient,
+              PatientConfig,
+              PhantomConfig,
+              PhantomPipeline,
+              PhysicsConfig,
+              ProjectionPipeline,
+              ReconstructionPipeline,
+              ReconstructionVolumeConfig,
+              RegressionPipeline,
+              SegmentationPipeline,
+              SimulationResult,
+              Simulator,
+              Vendor,
+              discover_dicom,
+              list_protocols,
+              scanner_config,
+          )
+          from simcbctgenerator.cli.simulate import main
+
+          pkg_path = Path(simcbctgenerator.__file__).resolve()
+          venv_path = Path(os.environ["VENV_PATH"]).resolve()
+          assert venv_path in pkg_path.parents, f"Imported from checkout instead of venv: {pkg_path}"
+          assert "pelvis" in list_protocols("elekta_xvi")
+          assert "pelvis" in list_protocols("varian_obi")
+          assert "segmentation_elekta" in CBCTSystemConfig.list_presets()
+          assert CBCTSystemConfig.from_preset("segmentation_elekta").vendor == Vendor.ELEKTA
+          assert CBCTSystemConfig.from_yaml(Path(os.environ["RUNNER_TEMP"]) / "pelvis.yaml").physics.mAs == 0.8
+          assert scanner_config("elekta_xvi").vendor == Vendor.ELEKTA
+
+          # Exercise CPU phantom and registration CLI/API outside checkout
+          work = Path(os.environ["RUNNER_TEMP"]) / "smoke"
+          work.mkdir(exist_ok=True)
+          arr = np.full((16, 16, 16), -1000.0, dtype=np.float32)
+          arr[4:12, 4:12, 4:12] = 0.0
+          ct = sitk.GetImageFromArray(arr)
+          ct.SetSpacing((4.0, 4.0, 4.0))
+          ph = sitk.GetImageFromArray(np.where(arr >= 0, 1000.0, 0.0).astype(np.float32))
+          ph.CopyInformation(ct)
+          ct_path, ph_path = work / "ct.mha", work / "phantom.mha"
+          sitk.WriteImage(ct, str(ct_path))
+          sitk.WriteImage(ph, str(ph_path))
+
+          out = PhantomPipeline(PhantomConfig(phantom_path=str(ph_path)), native_grid=True).run(ct)
+          assert out.GetSize() == ct.GetSize()
+          main(["phantom", str(ct_path), str(ph_path), str(work / "cbct.mha"), "--native-grid"])
+          main(["register", str(ct_path), str(work / "cbct.mha"), str(work / "reg"), "--no-rigid"])
+          assert (work / "reg" / "registered_ct.mha").is_file()
+          print(f"Verified installed simcbctgenerator {simcbctgenerator.__version__} at {pkg_path}")
+          PY
+
+          PYTHONPATH="" OMP_NUM_THREADS=2 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=2 "$VENV/bin/pytest" -q -rs "$GITHUB_WORKSPACE/test"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'release'
+        with:
+          name: release-dists
+          path: dist/
+          if-no-files-found: error

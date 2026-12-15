@@ -1317,25 +1317,14 @@ wheels = [
 [[package]]
 name = "momo-torch"
 version = "0.1.0"
-source = { editable = "../momo-torch" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "torch" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "cupy-cuda12x", marker = "extra == 'legacy'", specifier = ">=13.4.1" },
-    { name = "numpy", specifier = ">=2.0" },
-    { name = "simpleitk", marker = "extra == 'sitk'", specifier = ">=2.4" },
-    { name = "torch", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu128" },
-]
-provides-extras = ["sitk", "legacy"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8.0.0" },
-    { name = "ruff", specifier = ">=0.11.4" },
+sdist = { url = "https://files.pythonhosted.org/packages/a5/8c/a28dc22665b4df53dc7366c1b1d4e725063b5c70d7e442e9f6e9a60c1f54/momo_torch-0.1.0.tar.gz", hash = "sha256:0268f5c93a731d48041d01b2120fd3acdbfda2b7afc7c5086527202b25124119", size = 97364, upload-time = "2026-12-15T12:15:27.121Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d1/11/80cf86e8645a130c107ad04f83d6ff195e0ddeb876b53cdb043256a3885e/momo_torch-0.1.0-py3-none-any.whl", hash = "sha256:899d7ceba5316196b093d70dcd2a9802352cb34124b22a77cf11a6bac70b8323", size = 37178, upload-time = "2026-12-15T12:15:26.069Z" },
 ]
 
 [[package]]
@@ -1982,8 +1971,12 @@ wheels = [
 
 [[package]]
 name = "pydicom"
-version = "3.1.0.dev0"
-source = { git = "https://github.com/pydicom/pydicom.git#dbba8cfe9b8fec69190b75851c95131e384bacfb" }
+version = "3.0.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/de/52aaf905f1f0ae7aba85996e2592ea2c1fe49157f3cfbcd1871965bdb51d/pydicom-3.0.2.tar.gz", hash = "sha256:5942bfc2d72c6fa4b3b5b62c527f54b7f2355f21d6f5d296df6bb30188df6a4f", size = 2886792, upload-time = "2026-03-19T21:46:20.935Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/46/e0/60466c6d712dad2cf807df315e39863e91609ffd1064ecb835994460bbda/pydicom-3.0.2-py3-none-any.whl", hash = "sha256:abf971a5440f84dbaf42c4b6758e30e62480902584f8b270b9a5d146e278a07b", size = 2376822, upload-time = "2026-03-19T21:46:19.042Z" },
+]
 
 [[package]]
 name = "pygments"
@@ -2444,10 +2437,12 @@ dependencies = [
     { name = "itk-rtk-cuda124" },
     { name = "momo-torch" },
     { name = "nanodrr", marker = "sys_platform != 'darwin'" },
+    { name = "numpy" },
     { name = "pydantic" },
     { name = "pydicom" },
     { name = "pyyaml" },
     { name = "rich" },
+    { name = "scipy" },
     { name = "simpleitk-simpleelastix" },
     { name = "spekpy" },
     { name = "torch" },
@@ -2458,6 +2453,13 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "alphashape" },
+    { name = "deepinv" },
+    { name = "huggingface-hub" },
+    { name = "matplotlib" },
+    { name = "pandas" },
+    { name = "scipy" },
+    { name = "seaborn" },
+    { name = "torchvision" },
     { name = "totalsegmentator" },
     { name = "xdrt" },
 ]
@@ -2502,33 +2504,42 @@ docs = [
 requires-dist = [
     { name = "alphashape", marker = "extra == 'all'", specifier = ">=1.3.1" },
     { name = "alphashape", marker = "extra == 'segmentation'", specifier = ">=1.3.1" },
+    { name = "deepinv", marker = "extra == 'all'", specifier = ">=0.4.2" },
     { name = "deepinv", marker = "extra == 'deepinv'", specifier = ">=0.4.2" },
     { name = "dicomrttool", specifier = ">=2.2.1" },
+    { name = "huggingface-hub", marker = "extra == 'all'", specifier = ">=1.0" },
     { name = "huggingface-hub", marker = "extra == 'pelvis'", specifier = ">=1.0" },
     { name = "itk-rtk-cuda124", specifier = ">=2.7.0.post1" },
+    { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.7.0" },
     { name = "matplotlib", marker = "extra == 'evaluation'", specifier = ">=3.7.0" },
-    { name = "momo-torch", editable = "../momo-torch" },
+    { name = "momo-torch", specifier = ">=0.1.0,<0.2" },
     { name = "nanodrr", marker = "sys_platform != 'darwin'", specifier = ">=0.1.7,<0.2" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", marker = "extra == 'all'", specifier = ">=2.0.0" },
     { name = "pandas", marker = "extra == 'evaluation'", specifier = ">=2.0.0" },
-    { name = "pydantic", specifier = ">=2.10.6" },
+    { name = "pydantic", specifier = ">=2.10.6,<3" },
     { name = "pydicom", specifier = ">=3.0.1" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.9.4" },
+    { name = "scipy", specifier = ">=1.10" },
+    { name = "scipy", marker = "extra == 'all'", specifier = ">=1.10.0" },
     { name = "scipy", marker = "extra == 'evaluation'", specifier = ">=1.10.0" },
     { name = "scipy", marker = "extra == 'pelvis'", specifier = ">=1.10" },
+    { name = "seaborn", marker = "extra == 'all'", specifier = ">=0.12.0" },
     { name = "seaborn", marker = "extra == 'evaluation'", specifier = ">=0.12.0" },
-    { name = "simpleitk-simpleelastix", specifier = ">=2.5.0.dev49" },
+    { name = "simpleitk-simpleelastix", specifier = "==2.5.0.dev49" },
     { name = "spekpy", specifier = ">=2.5.3" },
     { name = "torch", specifier = ">=2.9", index = "https://download.pytorch.org/whl/cu128" },
+    { name = "torchvision", marker = "extra == 'all'", specifier = ">=0.15.0" },
     { name = "torchvision", marker = "extra == 'evaluation'", specifier = ">=0.15.0" },
     { name = "totalsegmentator", marker = "extra == 'all'", specifier = ">=2.0.0" },
     { name = "totalsegmentator", marker = "extra == 'segmentation'", specifier = ">=2.0.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
-    { name = "xdrt", marker = "extra == 'all'", git = "https://github.com/LFetty/xdrt.git" },
-    { name = "xdrt", marker = "extra == 'xvi'", git = "https://github.com/LFetty/xdrt.git" },
+    { name = "xdrt", marker = "extra == 'all'", specifier = "==0.2.2.dev0" },
+    { name = "xdrt", marker = "extra == 'xvi'", specifier = "==0.2.2.dev0" },
     { name = "xraydb", specifier = ">=4.5.0" },
 ]
-provides-extras = ["pelvis", "xvi", "segmentation", "evaluation", "all", "deepinv"]
+provides-extras = ["xvi", "pelvis", "segmentation", "evaluation", "all", "deepinv"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -3012,12 +3023,12 @@ wheels = [
 [[package]]
 name = "xdrt"
 version = "0.2.2.dev0"
-source = { git = "https://github.com/LFetty/xdrt.git#64148850d3533c02cb6183d8daa8bffbdec25213" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
-    { name = "pydicom" },
     { name = "simpleitk" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/9c/89/f51129a3a0c6d86a460eaf900c3803fa39512b89f8c2090d93001dd68f76/xdrt-0.2.2.dev0.tar.gz", hash = "sha256:1ff6a0730bae6cf6385dd887d7ae13ab3706cb8c03ff2e38d3a185b27532e31d", size = 36586, upload-time = "2021-07-13T18:34:40.805Z" }
 
 [[package]]
 name = "xraydb"

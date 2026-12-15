@@ -3,8 +3,7 @@
 `DifferentiablePelvisMotion` provides the pelvis counterpart of the
 thorax/abdomen model. It reuses the existing pelvis direction propagation,
 bowel surrogate, and no-deformation regions, then optimizes continuous motion
-parameters in PyTorch. Its tensor operations support CPU and CUDA; one-time
-legacy anatomy preprocessing requires CUDA/CuPy.
+parameters in PyTorch. Both anatomy preprocessing and tensor operations support CPU and CUDA.
 
 ```python
 from momo.differentiable import (

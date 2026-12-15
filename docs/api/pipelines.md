@@ -159,3 +159,32 @@ Open `output/pelvic-review/report.html` locally. Use the slice slider to compare
 Review the bladder, small intestine, colon, prostate and seminal vesicles separately from the hip bones, femurs and sacrum. IMPACT-Seg fine-3D has no separate rectum class. Colon overlap cannot establish rectal alignment. Missing labels are marked N/A. A score of zero means both labels were present with no overlap. The scores reflect model agreement and need visual review, especially for small or truncated organs.
 
 Python callers can pass `report=True` to `RegressionPipeline.run`. Set `impact_seg_executable` to override the default `impact-seg-konfai` command. The CLI equivalent is `--impact-seg /path/to/impact-seg-konfai`. Use `--report` alone for a rigid-only review. Without the report flag, registration keeps its existing behavior.
+
+
+## Native Elekta XVI alignment
+
+Install the `xvi` extra to use the published XDRT 0.2.2.dev0 decoder. It builds a native library with CMake and a C++ compiler. The previous LFetty fork at `6414885` also parsed an XVI Reconstruction directory and exported a DICOM series. Upstream exposes `XVIFile` instead of `XVIReconstruction`, lacks the fork's DICOM writer and does not accept its `clip` option. SimCBCTGenerator now handles those responsibilities locally. The decoder's XDR ScanToSiddon orientation and the online correction are separate inputs.
+
+```bash
+simcbct register planning_ct.mha /path/to/Reconstruction output --xvi --no-rigid
+```
+
+This applies the recorded correction once. Use a planning CT with its original physical origin and an uncorrected reconstruction. Omit `--no-rigid` to refine registration after prealignment. For a corrected image pass the image file without `--xvi`.
+
+```python
+import SimpleITK as sitk
+from pathlib import Path
+from simcbctgenerator import RegressionPipeline
+from simcbctgenerator.preprocessing.elekta_cbct_exporter import get_sitk_image_from_xvi
+
+cbct, _, correction = get_sitk_image_from_xvi(
+    Path("Reconstruction"), apply_correction=False, return_transform=True
+)
+if cbct is None:
+    raise FileNotFoundError("No XVI scan")
+result = RegressionPipeline(use_rigid=False).run(
+    sitk.ReadImage("planning_ct.mha"), "output", cbct, xvi_transform=correction
+)
+```
+
+The loader reads the 16 column-major values in `[ALIGNMENT] OnlineToRefTransformCorrection`. It retains the previous scanner-axis conversion, small-angle rotation approximation and cm-to-mm translation. Regression uses the inverse transform to sample CT on the CBCT grid before further registration. Any later saved registration parameters refer to the prealigned CT. Preserve the recorded matrix separately for replay. A missing correction is allowed for raw viewing only. Invalid alignment values or missing ScanToSiddon geometry cause an error. Verify alignment on representative scanner exports before using a new acquisition protocol.

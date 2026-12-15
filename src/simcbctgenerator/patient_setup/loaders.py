@@ -307,17 +307,18 @@ class XVIPatientLoader(PatientLoader):
             recon = scan / "Reconstruction"
             if not recon.exists():
                 continue
-            img, _, transform = get_sitk_image_from_xvi(
+            loaded = get_sitk_image_from_xvi(
                 recon,
                 apply_correction=apply_correction,
                 return_transform=return_transform,
             )
+            img = loaded[0]
             if img is None:
                 continue
             logger.info(f"Loaded CBCT image for patient {patient.id}")
             values["img"] = img
             if return_transform:
-                values["transform"] = transform
+                values["transform"] = loaded[2]
             if return_projections:
                 values["projections"] = self.load_projections(scan)
             return values

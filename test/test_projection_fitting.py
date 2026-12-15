@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import os
 
 import numpy as np
 import pytest
@@ -25,9 +26,11 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA requ
 @pytest.fixture(scope="module")
 def scene(tmp_path_factory):
     path = tmp_path_factory.mktemp("projection_fit")
-    ct = sitk.ReadImage(
-        str(Path(__file__).parent / "test_data/thorax/ct.mha"), sitk.sitkFloat32
-    )
+    data = Path(os.environ.get("SIMCBCT_DATA", Path(__file__).parent / "test_data"))
+    source = data / "thorax/ct.mha"
+    if not source.is_file():
+        pytest.skip("Set SIMCBCT_DATA to the fixture root containing thorax/ct.mha")
+    ct = sitk.ReadImage(str(source), sitk.sitkFloat32)
     ct = sitk.Shrink(ct, [6, 6, 2])
     sitk.WriteImage(ct, str(path / "ct.mha"))
     reference = torch.tensor(sitk.GetArrayFromImage(ct), device="cuda")

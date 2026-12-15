@@ -126,7 +126,8 @@ class RegistrationEngine:
         except AttributeError:
             raise RegistrationError(
                 "SimpleElastix is required for image registration. "
-                "Install simpleitk-simpleelastix"
+                "If standard SimpleITK overwrote the shared module, run "
+                "python -m pip install --no-deps --force-reinstall simpleitk-simpleelastix==2.5.0.dev49"
             )
 
     def get_rigid_parameter_map(self) -> sitk.ParameterMap:

@@ -126,6 +126,7 @@ class RegressionPipeline:
         *,
         crop_to_fov=True,
         cbct_background=None,
+        xvi_transform: sitk.Transform | None = None,
         air_source_hu=None,
         pelvis_sct=False,
         body_mask=None,
@@ -139,6 +140,9 @@ class RegressionPipeline:
     ):
         """Register first, measure organ agreement on unedited volumes, then optionally build a virtual CT.
 
+        For uncorrected XVI images, pass the recorded transform returned by
+        get_sitk_image_from_xvi(..., apply_correction=False, return_transform=True).
+        The inverse maps CBCT samples into the CT before any further alignment.
         Set cbct_background to exclude known exterior padding from rigid alignment
         and evaluation. Enclosed voxels of the same value stay in the field of view.
         All auxiliary images must share the full fixed grid. Supply a corrected HU
@@ -162,6 +166,12 @@ class RegressionPipeline:
         ):
             raise ValueError("Organ evaluation requires both label maps or IMPACT-Seg")
         output_dir = Path(output_dir)
+        if xvi_transform is not None:
+            if cbct_image is None:
+                raise ValueError("xvi_transform requires an uncorrected measured CBCT")
+            ct_image = sitk.Resample(
+                ct_image, cbct_image, xvi_transform.GetInverse(), sitk.sitkLinear, -1024
+            )
         if cbct_image is None:
             patient = (
                 Patient.from_images(ct_image)

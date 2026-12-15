@@ -22,15 +22,41 @@ Use `--no-noise` or `--no-scatter` to omit an acquisition effect. The default re
 
 ## Installation
 
-Use Linux, Python 3.13, uv and a sibling checkout of `momo-torch` at `../momo-torch`. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA. The phantom example runs on CPU.
+Requires Linux (x86_64) and Python 3.13+. Projection and the default RTK reconstruction require an NVIDIA GPU with CUDA; phantom, DICOM discovery, protocol inspection, and non-GPU registration workflows run on CPU. Minimal/headless Linux systems also need `libgl1` and `libglib2.0-0` for OpenCV.
+
+After publication, install the alpha in a fresh environment. Select the PyTorch build for your hardware first.
+
+```bash
+python -m pip install "torch>=2.9" --index-url https://download.pytorch.org/whl/cu128
+python -m pip install "simcbctgenerator==2.0.0a1"
+```
+
+Optional extras include `xvi`, `segmentation`, `pelvis`, `evaluation`, `deepinv` and `all`. Standard DICOM loading and Elekta simulation work with the base installation.
+
+For native Elekta XVI data, install `python -m pip install "simcbctgenerator[xvi]==2.0.0a1"`. Building XDRT from source requires CMake and a C++ compiler. The simulator reads the online correction from the reconstruction metadata. To apply it once before any optional registration, pass the **uncorrected** Reconstruction folder and a planning CT in its original physical frame.
+
+```bash
+simcbct register planning_ct.mha /path/to/Reconstruction output --xvi --no-rigid
+```
+
+Omit `--no-rigid` for additional rigid refinement. For already corrected images use the image path without `--xvi`. Missing or invalid correction data stops alignment.
+
+**Rigid registration** requires SimpleElastix. Some dependencies install standard SimpleITK into the same Python module. After installing all extras, verify with `python -c "import SimpleITK as s; print(s.ElastixImageFilter())"`. If the filter is missing, install the registration build last in that environment.
+
+```bash
+python -m pip install --force-reinstall --no-deps simpleitk-simpleelastix==2.5.0.dev49
+```
+
+For local development from a repository checkout (uses `uv` and the PyTorch `cu128` index configured in `pyproject.toml`):
 
 ```bash
 uv sync --locked
+uv pip install --reinstall --no-deps simpleitk-simpleelastix==2.5.0.dev49
 uv run simcbct --help
 uv run python examples/quickstart_example.py
 ```
 
-The quickstart reads `test/test_data/ct.nii.gz` or `$SIMCBCT_DATA/ct.nii.gz` and writes the reference CT, YAML and reconstruction under `output/inspection/quickstart/`. For automatic masks install the segmentation extra with `uv sync --extra segmentation`. Use `--extra xvi` for native XVI import. Standard DICOM loading and Elekta simulation work with the base installation.
+The quickstart reads `test/test_data/ct.nii.gz` or `$SIMCBCT_DATA/ct.nii.gz` and writes the reference CT, YAML and reconstruction under `output/inspection/quickstart/`. For automatic masks from a checkout, install the segmentation extra with `uv sync --extra segmentation`.
 
 ### Load a DICOM planning case
 
@@ -192,6 +218,25 @@ See the [examples](examples/README.md), [CLI recipes](examples/cli/README.md) an
 uv run pytest -q test
 uv run --isolated --frozen --only-group docs mkdocs build --strict
 ```
+
+## Changelog and releasing
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+### Maintainer release checklist
+
+1. Ensure `momo-torch>=0.1.0,<0.2` is published on PyPI before releasing.
+2. Keep the version synchronized in `pyproject.toml` and `src/simcbctgenerator/__init__.py`, update `CHANGELOG.md`, and refresh `uv.lock` with `uv lock`.
+3. Verify locally before tagging:
+   ```bash
+   out=$(mktemp -d)
+   uv build --out-dir "$out"
+   uvx --from twine twine check --strict "$out"/*
+   uv run pytest -q test
+   uv run --isolated --frozen --only-group docs mkdocs build --strict
+   ```
+4. Ensure PyPI Trusted Publishing is configured for `openvoxelmed/simcbctgenerator` with workflow `publish.yml` and GitHub environment `pypi`.
+5. Publish a GitHub Release tagged `v<version>` (for example `v2.0.0a1`, marked as pre-release for alpha/beta/rc). The `publish.yml` workflow verifies the tag, builds the wheel from the sdist, runs `twine check --strict`, exercises the installed wheel outside the checkout on Linux CPU, and publishes to PyPI via OIDC.
 
 ## Citation
 

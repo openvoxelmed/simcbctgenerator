@@ -7,8 +7,7 @@ continuous optimization. Compute morphology, connected components, signed
 distance maps, and propagated anatomical direction fields once. Store them in
 `FixedMotionGeometry`, then optimize only `DifferentiableThoraxAbdomenMotion`.
 The base package includes PyTorch and momo-torch.
-The tensor API imports independently of the legacy CUDA simulation modules and
-works on CPU or CUDA. SimpleITK is loaded only when preprocessing image masks.
+The tensor API works on CPU or CUDA. SimpleITK is loaded only when preprocessing image masks.
 
 For a runnable real-data example, use:
 
@@ -17,7 +16,7 @@ uv run python examples/api_differentiable_motion_example.py --ct ct.mha --labels
 ```
 
 It uses `test/test_data/thorax/ct.mha` and `mask.mha`, prepares direction bases
-with the legacy CUDA propagation code, creates a deformed CT, and fits LR/AP/SI
+with MoMo PyTorch heuristics, creates a deformed CT, and fits LR/AP/SI
 amplitudes from image intensities using autograd. It saves the moving CT
 resampled back into reference space, difference images, loss history, and
 known versus fitted amplitudes. See

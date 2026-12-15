@@ -16,25 +16,33 @@
 # limitations under the License.
 ###############################################################################
 
-import sys
-from pathlib import Path
-import SimpleITK as sitk
-import pydicom
 from argparse import ArgumentParser
-from simcbctgenerator.preprocessing.data_manager import recurse_folders
-import numpy as np
-from scipy.spatial.transform import Rotation as R
 import logging
+from pathlib import Path
+
+import numpy as np
+import pydicom
+from scipy.spatial.transform import Rotation as R
+import SimpleITK as sitk
+
+from simcbctgenerator.preprocessing.xvi_metadata import (
+    build_dicom_metadata,
+    parse_xvi_metadata,
+    resolve_reference_ct_dir,
+)
 
 logger = logging.getLogger(__name__)
 
 SCAN_TO_DICOM = np.array([[0, 0, -1],[0, 1, 0],[1, 0, 0]])
 
-def readDICOMImage(path:Path) -> sitk.Image:
+def readDICOMImage(path: Path) -> tuple[sitk.Image, str, str]:
     reader = sitk.ImageSeriesReader()
     files = reader.GetGDCMSeriesFileNames(str(path))
-    foruid = pydicom.dcmread(files[0])[0x0020, 0x0052].value
-    sex = pydicom.dcmread(files[0])[0x0010, 0x0040].value
+    if not files:
+        raise FileNotFoundError(f"No DICOM series found in {path}")
+    header = pydicom.dcmread(files[0], stop_before_pixels=True)
+    foruid = str(header[0x0020, 0x0052].value)
+    sex = str(header[0x0010, 0x0040].value) if (0x0010, 0x0040) in header else ""
     reader.SetFileNames(files)
     img = reader.Execute()
     return img, foruid, sex
@@ -99,114 +107,184 @@ def resample_to_spacing(image: sitk.Image, new_spacing: tuple = (1.0, 1.0, 4.0))
 
     return resampler.Execute(image)
 
-def get_sitk_image_from_xvi(path:Path, apply_correction:bool=False, return_transform:bool=False, spacing:tuple=(1.0, 1.0, 4.0)) -> (sitk.Image, dict):
-    if not list(path.glob('*.SCAN')):
+def _format_ds(value: float) -> str:
+    numeric = 0.0 if value == 0 else float(value)
+    return f"{numeric:.8g}"
+
+
+def write_dicom_series(
+    image: sitk.Image,
+    outputdir: Path,
+    metadata: dict[str, str] | None = None,
+    no_compression: bool = True,
+) -> list[Path]:
+    """Write a 3D SimpleITK image as a DICOM series with preserved metadata."""
+    outputdir = Path(outputdir)
+    outputdir.mkdir(parents=True, exist_ok=True)
+    tags = dict(metadata or {})
+
+    writer = sitk.ImageFileWriter()
+    writer.KeepOriginalImageUIDOn()
+    writer.SetUseCompression(not no_compression)
+
+    if "0008|0005" not in tags and any(
+        isinstance(value, str) and not value.isascii() for value in tags.values()
+    ):
+        tags["0008|0005"] = "ISO_IR 192"
+    if "0008|0012" not in tags and tags.get("0008|0021"):
+        tags["0008|0012"] = tags["0008|0021"]
+    if "0008|0013" not in tags and tags.get("0008|0031"):
+        tags["0008|0013"] = tags["0008|0031"]
+
+    direction = image.GetDirection()
+    orientation = (
+        "\\".join(
+            _format_ds(v)
+            for v in (
+                direction[0],
+                direction[3],
+                direction[6],
+                direction[1],
+                direction[4],
+                direction[7],
+            )
+        )
+        if len(direction) == 9
+        else None
+    )
+    is_3d = image.GetDimension() >= 3
+    slice_thickness = _format_ds(image.GetSpacing()[2]) if is_3d else None
+    depth = image.GetDepth() if is_3d else 1
+
+    written_files: list[Path] = []
+    for i in range(depth):
+        image_slice = image[:, :, i] if is_3d else sitk.Image(image)
+        for tag, value in tags.items():
+            if value is None:
+                continue
+            if tag == "0020|0052" and value == "":
+                continue
+            image_slice.SetMetaData(tag, str(value))
+
+        if orientation is not None:
+            image_slice.SetMetaData("0020|0037", orientation)
+        if slice_thickness is not None:
+            image_slice.SetMetaData("0018|0050", slice_thickness)
+            image_slice.SetMetaData("0018|0088", slice_thickness)
+        if is_3d:
+            position = image.TransformIndexToPhysicalPoint((0, 0, i))
+            image_slice.SetMetaData(
+                "0020|0032", "\\".join(_format_ds(v) for v in position)
+            )
+            image_slice.SetMetaData("0020|1041", _format_ds(position[2]))
+
+        image_slice.SetMetaData("0020|0013", str(i + 1))
+        image_slice.SetMetaData("0008|0018", str(pydicom.uid.generate_uid()))
+
+        slice_path = outputdir / f"{i:04d}.dcm"
+        writer.SetFileName(str(slice_path))
+        writer.Execute(image_slice)
+        written_files.append(slice_path)
+
+    return written_files
+
+
+def get_sitk_image_from_xvi(
+    path: Path,
+    apply_correction: bool = False,
+    return_transform: bool = False,
+    spacing: tuple = (1.0, 1.0, 4.0),
+) -> (
+    tuple[sitk.Image | None, dict[str, str] | None]
+    | tuple[sitk.Image | None, dict[str, str] | None, sitk.Transform | None]
+):
+    path = Path(path)
+    if not list(path.glob("*.SCAN")):
         logger.warning(f"No scan found in {path}")
         if return_transform:
             return None, None, None
         return None, None
+
+    metadata = parse_xvi_metadata(path)
+
+    transform = None
+    if apply_correction or return_transform:
+        if metadata.alignment_matrix is None:
+            raise ValueError(
+                f"Missing [ALIGNMENT] onlinetoreftransformcorrection in {path}; "
+                "cannot satisfy apply_correction or return_transform without a valid alignment matrix."
+            )
+        transform = eulerTransform(metadata.alignment_matrix)
+
+    ct_image = None
+    foruid = ""
+    sex = ""
+    if metadata.reference_cache_directory is not None:
+        ct_folder = resolve_reference_ct_dir(path, metadata.reference_cache_directory)
+        if apply_correction or ct_folder.is_dir():
+            ct_image, foruid, sex = readDICOMImage(ct_folder)
+    elif apply_correction:
+        raise ValueError(
+            f"Missing [XVI] referencecachedirectory in {path}; "
+            "reference CT is required when apply_correction=True."
+        )
+
+    dicom_dict = build_dicom_metadata(metadata, foruid=foruid, sex=sex)
+
     try:
-        from xdrt import xdr_reader, read_as_simpleitk
-        from xdrt.xvi_reader import XVIReconstruction
+        from xdrt import read_as_simpleitk, xdr_reader
     except ImportError as exc:
-        raise ImportError("Reading native XVI files requires the xvi extra (uv sync --extra xvi)") from exc
-    try:
-        xvi_reconstruction = XVIReconstruction(path)
-    except RuntimeError as e:
-        if hasattr(e, 'message'):
-            logger.error(f"Runtime error: {e.message}")
-        else:
-            logger.error(f"Runtime error: {e}")
-        logger.error(f'{path} does not contain the required information!')
-        if return_transform:
-            return None, None, None
-        return None, None
-    except UnicodeDecodeError:
-        logger.error(f'{path} has an unicode error!')
-        if return_transform:
-            return None, None, None
-        return None, None
-    filename = xvi_reconstruction.scan.filename
-    patient = xvi_reconstruction.patient
+        raise ImportError(
+            "Reading native XVI files requires the xvi extra (uv sync --extra xvi)"
+        ) from exc
 
-    if sys.platform == 'linux':
-        xviCtFolder = Path(xvi_reconstruction._data_dict['XVI']['referencecachedirectory'].replace("\\", "/"))
-    else:
-        xviCtFolder = Path(xvi_reconstruction._data_dict['XVI']['referencecachedirectory'])
-    parentFolder = xviCtFolder.parent.parent
-    ctFolder = path.parent.parent.parent / xviCtFolder.relative_to(parentFolder)
-    ctImage, foruid, sex = readDICOMImage(ctFolder)
-
-    # TODO: This is not a proper encoding for all names in different character sets
-    patient_name = f"{patient.last_name.strip()}^{patient.first_name.strip()}"
-    modification_time = xvi_reconstruction.scan.date_time.strftime("%H%M%S")
-    modification_date = xvi_reconstruction.scan.date_time.strftime("%Y%m%d")
-
-    dicom_dict = {
-        "0010|0020": patient.patient_id,
-        "0010|0010": patient_name,  # patient_name,
-        "0010|0030": xvi_reconstruction.patient.date_of_birth.strftime("%Y%m%d"),  # Date of birth
-        "0010|0040": sex,
-        "0018|5100": 'HFS',
-        "0020|000d": xvi_reconstruction.scan.treatment_uid,
-        "0020|000e": "1.2.826.0.1.3680043.2.1126." + modification_date + ".1" + modification_time,
-        "0020|0010": xvi_reconstruction.scan.scan_uid,
-        "0008|0021": modification_date,  # Series date
-        "0008|0031": modification_time,  # Series time
-        "0020|0052": foruid,
-        "0008|0060": "CT",  # Modality
-        "0008|0008": "DERIVED\\SECONDARY",
-        "0008|0070":"ELEKTA",
-        "0008|0080":"XVI",
-        "0008|1030": "XVI Reconstruct CBCT - XDRT conversion",  # Study Description
-        "0008|103e": "XVI Reconstruct CBCT - XDRT conversion",  # Series Description
-        "0028|1050": str(xvi_reconstruction.scan.level - 1024),  # window center
-        "0028|1051": str(xvi_reconstruction.scan.window),  # window width
-        "0028|1052": "-1024",  # Intercept
-        "0028|1053": "1",  # Slope
-        "0028|1054": "HU"
-    }
+    filename = metadata.reconstruction_filename
+    if not filename.is_file():
+        raise FileNotFoundError(f"XVI reconstruction file not found: {filename}")
 
     # Read the XDR file
     xdr_image = xdr_reader.read(filename, stop_before_data=False)
-
-    xdr_image = xdr_reader.postprocess_xdr_image(xdr_image, temporal_average=None, slope=None, intercept=None, cast='uint16', clip=True)
+    # Upstream XDRT permits a default orientation. The simulator requires
+    # the recorded scanner geometry, independently of the online correction.
+    affine = getattr(xdr_image.header, "scan_to_siddon", None)
+    if affine is None or not np.isfinite(affine).all():
+        raise ValueError("Missing or invalid ScanToSiddon in XVI scan header")
+    # PyPI XDRT has no clip keyword. Clip before converting signed data to uint16.
+    xdr_image.data = np.maximum(xdr_image.data, 0)
+    xdr_image = xdr_reader.postprocess_xdr_image(
+        xdr_image, temporal_average=None, slope=None, intercept=None, cast="uint16"
+    )
     sitk_image = read_as_simpleitk(xdr_image, lps_orientation=True, save_header=True)
 
-    has_correction_matrix = bool(xvi_reconstruction.scan.transform)
-    if has_correction_matrix:
-        correction_matrix = np.array(xvi_reconstruction.scan.transform).reshape(4,4).T
-    else:
-        logger.warning("no correction matrix was recorded! falling back to identity matrix.")
-        correction_matrix = np.eye(4)
-    transform = eulerTransform(correction_matrix)
-
     if apply_correction:
-        if not has_correction_matrix:
-            logger.warning("CRITICAL: apply_correction is active but no transformation matrix was found! results are incorrect!")
-        # Apply correction matrix
-        resampled_image = resample(sitk_image, ctImage, transform)
+        resampled_image = resample(sitk_image, ct_image, transform)
     else:
         resampled_image = resample_to_spacing(sitk_image, new_spacing=tuple(spacing))
 
-    corrected_image = sitk.GetImageFromArray(sitk.GetArrayFromImage(resampled_image).astype(np.int16)-1024)
+    corrected_image = sitk.GetImageFromArray(
+        sitk.GetArrayFromImage(resampled_image).astype(np.int16) - 1024
+    )
     corrected_image.CopyInformation(resampled_image)
-    corrected_image.EraseMetaData('0028|1054')
+    corrected_image.EraseMetaData("0028|1054")
     if return_transform:
         return corrected_image, dicom_dict, transform
-    else:
-        return corrected_image, dicom_dict
+    return corrected_image, dicom_dict
 
-def storeXDRasDICOM(path: Path, outputdir:Path, apply_correction=False)->sitk.Image:
 
-    sitk_image, dicom_dict = get_sitk_image_from_xvi(path, apply_correction=apply_correction)
+def storeXDRasDICOM(
+    path: Path,
+    outputdir: Path,
+    apply_correction: bool = False,
+) -> sitk.Image | None:
+    sitk_image, dicom_dict = get_sitk_image_from_xvi(
+        path, apply_correction=apply_correction
+    )
 
     if sitk_image is None:
-        return
+        return None
 
-    outputdir.mkdir(parents=True, exist_ok=True)
-    from xdrt.cli.utils import write_dicom_image
-    write_dicom_image(sitk_image, outputdir, no_compression=True, metadata=dicom_dict)
+    write_dicom_series(sitk_image, outputdir, metadata=dicom_dict, no_compression=True)
+    return sitk_image
 
 
 
@@ -219,6 +297,8 @@ def load_patient_list(path:str)-> np.ndarray:
     raise FileNotFoundError()
 
 def run(patient_list, datadir, outdir, apply_correction, overwrite):
+    from simcbctgenerator.preprocessing.data_manager import recurse_folders
+
     paths = []
     patient_list = load_patient_list(patient_list)
     recurse_folders(datadir, paths)
