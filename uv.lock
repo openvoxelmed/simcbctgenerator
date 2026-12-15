@@ -1316,15 +1316,15 @@ wheels = [
 
 [[package]]
 name = "momo-torch"
-version = "0.1.0"
+version = "0.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "torch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a5/8c/a28dc22665b4df53dc7366c1b1d4e725063b5c70d7e442e9f6e9a60c1f54/momo_torch-0.1.0.tar.gz", hash = "sha256:0268f5c93a731d48041d01b2120fd3acdbfda2b7afc7c5086527202b25124119", size = 97364, upload-time = "2026-12-15T12:15:27.121Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6f/0a/77efc5b8b41063eeca00f5dca73d2d877a75c90882e0c4d2d6de2aa265d9/momo_torch-0.1.1.tar.gz", hash = "sha256:b3303e43f28caba7de67c3c8a5bd845cc4ef7bb8a7cf6239b4b96076bd3dc6c6", size = 97442, upload-time = "2026-12-15T15:44:21.217Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d1/11/80cf86e8645a130c107ad04f83d6ff195e0ddeb876b53cdb043256a3885e/momo_torch-0.1.0-py3-none-any.whl", hash = "sha256:899d7ceba5316196b093d70dcd2a9802352cb34124b22a77cf11a6bac70b8323", size = 37178, upload-time = "2026-12-15T12:15:26.069Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/11/176a6f4a173a0378b020eff97e08e8543cbd2e16fb2357090b997fc8aaec/momo_torch-0.1.1-py3-none-any.whl", hash = "sha256:4fa6cdea9092b6a97cc2aa7bf6af8bbd242248276c117ce3e1a9e2c9430a00ed", size = 37190, upload-time = "2026-12-15T15:44:20.202Z" },
 ]
 
 [[package]]
@@ -2512,7 +2512,7 @@ requires-dist = [
     { name = "itk-rtk-cuda124", specifier = ">=2.7.0.post1" },
     { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.7.0" },
     { name = "matplotlib", marker = "extra == 'evaluation'", specifier = ">=3.7.0" },
-    { name = "momo-torch", specifier = ">=0.1.0,<0.2" },
+    { name = "momo-torch", specifier = ">=0.1.1,<0.2" },
     { name = "nanodrr", marker = "sys_platform != 'darwin'", specifier = ">=0.1.7,<0.2" },
     { name = "numpy", specifier = ">=2" },
     { name = "pandas", marker = "extra == 'all'", specifier = ">=2.0.0" },
