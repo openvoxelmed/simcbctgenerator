@@ -169,6 +169,11 @@ jobs:
           print(f"Verified installed simcbctgenerator {simcbctgenerator.__version__} at {pkg_path}")
           PY
 
+          # Keep the published dependencies for the smoke checks above. The
+          # CPU runner needs the matching CPU RTK build for ProjectionsReader.
+          # Both RTK distributions install into the same itk namespace.
+          uv pip uninstall --python "$VENV/bin/python" itk-rtk-cuda124 itk-cudacommon-cuda124
+          uv pip install --python "$VENV/bin/python" "itk-rtk==2.7.0.post1"
           PYTHONPATH="" OMP_NUM_THREADS=2 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=2 "$VENV/bin/pytest" -q -rs "$GITHUB_WORKSPACE/test"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
